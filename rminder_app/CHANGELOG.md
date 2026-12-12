@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.6.0] - 2026-12-12
+
+### Highlights
+- Complete Material 3 UI redesign with adaptive Light and Dark theme support across all screens.
+- Period-accurate debt payment tracking so liability payment status always reflects the active period.
+
+### Added
+- Dedicated Material 3 Light and Dark theme system (`AppTheme` + `FinanceColors`) with tabular financial numerals.
+- Shared `OverviewHeroCard` with a spacious 2x2 metric grid, progress indicator, and severity-colored alerts on Budget and Reports.
+- Top summary hero cards on Savings (Total Saved vs. Target) and Liabilities (Total Debt vs. Monthly Minimum progress).
+- Interactive active-filter chips with one-tap reset and a FloatingActionButton for quick entry on Transactions.
+- Unit and database test coverage for active-period debt payment calculations and `closePeriodAtomic` debt-sweep boundaries.
+
+### Changed
+- Upgraded bottom navigation to Material 3 `NavigationBar` with accurate section icons and active/inactive states.
+- Budget screen now scrolls as a unified view, shows live spent/limit progress bars on expense categories, and uses theme-aligned sliders in dialogs.
+- Transactions now group under friendly date headers (`Today`, `Yesterday`, formatted dates) with daily totals inside clean grouped cards.
+- Savings and Liabilities cards now feature clear action buttons (`Contribute`/`Spend`, `Make Payment`/`Make Extra Payment`), status pills, and overflow menus.
+- Reports now includes a tappable period switcher card, an upgraded interactive donut chart with center readout and harmonious palette, and a smoothed area-filled period comparison line chart.
+- Polished onboarding User Guide dialog with tinted icon badges and animated pill indicators.
+
+### Fixed
+- Debt payment calculation now uses the exact active period window (`[activePeriodStart, endExclusive)`) instead of the full calendar month, preventing previous-period payments from marking liabilities as paid in a new period.
+- Period-close `Pay debt` and `Contribute to fund` transfers are now timestamped strictly before `nextStart` so they stay in the closed period and never leak into the new active period.
+- Closing or reopening a period now refreshes `AppState` immediately across all tabs.
+- Liabilities with a `0.00` minimum payment no longer display as `Min Paid` before any payment is made.
+- Fixed currency symbol mismatch (`$` → `₹`) in the Period Comparison line chart tooltip.
+
 ## [1.5.2] - 2026-04-17
 
 ### Fixed

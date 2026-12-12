@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../db/rminder_database.dart';
 import '../models/models.dart' as models;
+import '../providers/app_state.dart';
 import '../utils/mutation_error_message.dart';
 import 'overview_metrics_service.dart';
 import 'navigation_service.dart';
@@ -508,6 +510,12 @@ class PeriodService {
         paidByLiabilityId: paidByLiabilityId,
         contributedByFundId: contribByFundId,
       );
+
+      if (ctx.mounted) {
+        try {
+          await Provider.of<AppState>(ctx, listen: false).refresh();
+        } catch (_) {}
+      }
 
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(

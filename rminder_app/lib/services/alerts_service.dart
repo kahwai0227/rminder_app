@@ -20,7 +20,6 @@ class AlertsService {
 
     final db = RMinderDatabase.instance;
     final start = await db.getActivePeriodStart() ?? _today();
-    final startDay = DateTime(start.year, start.month, start.day);
     final endExclusive = _today().add(const Duration(days: 1));
 
     final categories = await db.getCategories();
@@ -34,7 +33,7 @@ class AlertsService {
     // Compute per-category spend in active period (positive amounts only)
     final Map<int, double> periodSpent = {};
     for (final t in transactions) {
-      if (!t.date.isBefore(startDay) && t.date.isBefore(endExclusive) && t.amount > 0) {
+      if (!t.date.isBefore(start) && t.date.isBefore(endExclusive) && t.amount > 0) {
         periodSpent.update(t.categoryId, (v) => v + t.amount, ifAbsent: () => t.amount);
       }
     }

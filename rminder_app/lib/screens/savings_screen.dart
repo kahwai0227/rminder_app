@@ -5,6 +5,7 @@ import '../db/rminder_database.dart';
 import '../models/models.dart' as models;
 import '../utils/currency_input_formatter.dart';
 import '../utils/mutation_guard.dart';
+import '../theme/app_theme.dart';
 import '../widgets/compact_cards.dart';
 import '../main.dart' show buildGlobalAppBarActions;
 import '../main.dart' as app;
@@ -62,28 +63,35 @@ class _SavingsScreenState extends State<SavingsScreen> {
               const SizedBox(height: 8),
               TextField(
                 controller: targetCtrl,
-                decoration: const InputDecoration(labelText: 'Target Amount'),
+                decoration: const InputDecoration(
+                  labelText: 'Target Amount',
+                  prefixText: '₹ ',
+                ),
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: false,
                   signed: false,
                 ),
                 inputFormatters: [CurrencyInputFormatter()],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
               TextField(
                 controller: balanceCtrl,
-                decoration: const InputDecoration(labelText: 'Current Balance'),
+                decoration: const InputDecoration(
+                  labelText: 'Current Balance',
+                  prefixText: '₹ ',
+                ),
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: false,
                   signed: false,
                 ),
                 inputFormatters: [CurrencyInputFormatter()],
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
               TextField(
                 controller: monthlyCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Monthly Contribution',
+                  prefixText: '₹ ',
                 ),
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: false,
@@ -187,7 +195,10 @@ class _SavingsScreenState extends State<SavingsScreen> {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Delete'),
           ),
@@ -263,6 +274,7 @@ class _SavingsScreenState extends State<SavingsScreen> {
               controller: ctrl,
               decoration: const InputDecoration(
                 labelText: 'Amount to contribute',
+                prefixText: '₹ ',
               ),
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: false,
@@ -333,7 +345,10 @@ class _SavingsScreenState extends State<SavingsScreen> {
             const SizedBox(height: 8),
             TextField(
               controller: ctrl,
-              decoration: const InputDecoration(labelText: 'Amount to spend'),
+              decoration: const InputDecoration(
+                labelText: 'Amount to spend',
+                prefixText: '₹ ',
+              ),
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: false,
                 signed: false,
@@ -402,151 +417,269 @@ class _SavingsScreenState extends State<SavingsScreen> {
     final funds = appState.sinkingFunds;
     final contribThisMonth = appState.contributedToFundsThisMonth;
     final theme = Theme.of(context);
+    final fin = context.financeColors;
+
+    final totalSaved = funds.fold<double>(0.0, (s, f) => s + f.balance);
+    final totalTarget = funds.fold<double>(0.0, (s, f) => s + f.targetAmount);
+    final totalMonthlyPlan = funds.fold<double>(
+      0.0,
+      (s, f) => s + f.monthlyContribution,
+    );
+    final totalContributed = funds.fold<double>(
+      0.0,
+      (s, f) => s + (contribThisMonth[f.id ?? -1] ?? 0.0),
+    );
+    final overallProgress = totalTarget <= 0
+        ? 0.0
+        : (totalSaved / totalTarget).clamp(0.0, 1.0);
+    final overallPct = (overallProgress * 100).round();
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Savings'),
         actions: buildGlobalAppBarActions(context),
       ),
-      body: Padding(
-        padding: kCompactPagePadding,
+      body: Scrollbar(
+        controller: _scroll,
+        thumbVisibility: true,
+        child: ListView(
+          controller: _scroll,
+          padding: kCompactPagePadding,
+          children: [
+            if (funds.isNotEmpty) ...[
+              ModuleSummaryHeroCard(
+                label: 'Total Saved',
+                primaryValue: '₹${totalSaved.toStringAsFixed(2)}',
+                secondaryLabel: 'Target Goal',
+                secondaryValue: '₹${totalTarget.toStringAsFixed(2)}',
+                progress: overallProgress,
+                progressCaptionLeft:
+                    'Contributed ₹${totalContributed.toStringAsFixed(2)} / ₹${totalMonthlyPlan.toStringAsFixed(2)} plan',
+                progressCaptionRight: '$overallPct% funded',
+                icon: Icons.savings_outlined,
+              ),
+              const SizedBox(height: kCompactSectionGap),
+            ],
+            CompactSectionHeader(
+              title: 'Savings Funds',
+              subtitle:
+                  '${funds.length} fund${funds.length == 1 ? '' : 's'} active',
+              trailing: FilledButton.icon(
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('Add Fund'),
+                onPressed: () => _addOrEditFund(funds),
+              ),
+            ),
+            if (funds.isEmpty)
+              CompactEmptyState(
+                icon: Icons.savings_outlined,
+                title: 'No savings funds yet',
+                message:
+                    'Create a sinking fund for emergencies, travel, or upcoming big purchases.',
+                action: FilledButton.icon(
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('Create your first fund'),
+                  onPressed: () => _addOrEditFund(funds),
+                ),
+              )
+            else
+              for (var index = 0; index < funds.length; index++)
+                _buildFundCard(
+                  context,
+                  theme,
+                  fin,
+                  funds,
+                  contribThisMonth,
+                  index,
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFundCard(
+    BuildContext context,
+    ThemeData theme,
+    FinanceColors fin,
+    List<models.SinkingFund> funds,
+    Map<int, double> contribThisMonth,
+    int index,
+  ) {
+    final f = funds[index];
+    final progress = f.targetAmount <= 0
+        ? 0.0
+        : (f.balance / f.targetAmount).clamp(0.0, 1.0);
+    final pct = (progress * 100).round();
+    final contributed = contribThisMonth[f.id ?? -1] ?? 0.0;
+    final remainingToTarget = (f.targetAmount - f.balance).clamp(
+      0.0,
+      double.infinity,
+    );
+    final goalReached = remainingToTarget <= 0.005;
+
+    return CompactItemCard(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
+              children: [
+                CategoryIconBadge(
+                  icon: goalReached
+                      ? Icons.emoji_events_outlined
+                      : Icons.savings_outlined,
+                  color: goalReached ? fin.positive : fin.savings,
+                  backgroundColor: goalReached
+                      ? fin.positiveContainer
+                      : fin.savingsContainer,
+                  size: 40,
+                  iconSize: 20,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        f.name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        goalReached
+                            ? 'Target goal reached'
+                            : '₹${remainingToTarget.toStringAsFixed(2)} remaining to target',
+                        style: tabularAmountStyle(
+                          theme.textTheme.bodySmall?.copyWith(
+                            color: goalReached
+                                ? fin.positive
+                                : theme.colorScheme.onSurfaceVariant,
+                            fontWeight: goalReached
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                StatusPill(
+                  label: goalReached ? 'Reached' : '$pct%',
+                  color: goalReached ? fin.positive : fin.savings,
+                  backgroundColor: goalReached
+                      ? fin.positiveContainer
+                      : fin.savingsContainer,
+                  icon: goalReached ? Icons.check_circle_outline : null,
+                ),
+                PopupMenuButton<String>(
+                  iconSize: 20,
+                  padding: EdgeInsets.zero,
+                  tooltip: 'More',
+                  onSelected: (value) {
+                    if (value == 'edit') {
+                      _addOrEditFund(funds, index: index);
+                    } else if (value == 'delete') {
+                      _deleteFund(funds, index);
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.edit_outlined),
+                        title: Text('Edit fund'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: ListTile(
+                        dense: true,
+                        leading: Icon(Icons.delete_outline),
+                        title: Text('Delete fund'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  '₹${f.balance.toStringAsFixed(2)}',
+                  style: tabularAmountStyle(
+                    theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'of ₹${f.targetAmount.toStringAsFixed(2)}',
+                  style: tabularAmountStyle(compactMutedStyle(context)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            AppProgressBar(
+              value: progress,
+              height: 8,
+              color: goalReached ? fin.positive : theme.colorScheme.primary,
+            ),
+            const SizedBox(height: 10),
+            Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: CompactSectionHeader(
-                    title: 'Savings Funds',
-                    subtitle: '${funds.length} fund(s)',
-                    trailing: ElevatedButton.icon(
-                      icon: const Icon(Icons.add),
-                      label: const Text('Add Fund'),
-                      onPressed: () => _addOrEditFund(funds),
+                Text(
+                  'Monthly plan: ₹${f.monthlyContribution.toStringAsFixed(2)}',
+                  style: tabularAmountStyle(compactMutedStyle(context)),
+                ),
+                Text(
+                  'This period: ₹${contributed.toStringAsFixed(2)}',
+                  style: tabularAmountStyle(
+                    theme.textTheme.bodySmall?.copyWith(
+                      color: contributed >= f.monthlyContribution &&
+                              f.monthlyContribution > 0
+                          ? fin.positive
+                          : theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: kCompactSectionGap),
-            Expanded(
-              child: funds.isEmpty
-                  ? const CompactEmptyState(
-                      icon: Icons.savings_outlined,
-                      title: 'No savings funds yet',
-                      message:
-                          'Add a sinking fund to track progress toward a target.',
-                    )
-                  : Scrollbar(
-                      controller: _scroll,
-                      thumbVisibility: true,
-                      child: ListView.builder(
-                        controller: _scroll,
-                        itemCount: funds.length,
-                        itemBuilder: (context, index) {
-                          final f = funds[index];
-                          final progress = f.targetAmount <= 0
-                              ? 0.0
-                              : (f.balance / f.targetAmount).clamp(0.0, 1.0);
-                          final contributed =
-                              contribThisMonth[f.id ?? -1] ?? 0.0;
-                          final remainingToTarget =
-                              (f.targetAmount - f.balance).clamp(
-                                0.0,
-                                double.infinity,
-                              );
-                          return CompactItemCard(
-                            margin: const EdgeInsets.only(bottom: 2),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 2,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          f.name,
-                                          style: theme.textTheme.titleMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Contribute',
-                                        icon: Icon(
-                                          Icons.add_card,
-                                          color: theme.colorScheme.primary,
-                                        ),
-                                        onPressed: () => _contribute(
-                                          funds,
-                                          contribThisMonth,
-                                          index,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Spend',
-                                        icon: Icon(
-                                          Icons.remove_circle_outline,
-                                          color: theme.colorScheme.tertiary,
-                                        ),
-                                        onPressed: () =>
-                                            _withdraw(funds, index),
-                                      ),
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.edit,
-                                          color: theme.colorScheme.primary,
-                                        ),
-                                        tooltip: 'Edit',
-                                        onPressed: () =>
-                                            _addOrEditFund(funds, index: index),
-                                      ),
-                                      IconButton(
-                                        icon: Icon(
-                                          Icons.delete,
-                                          color: theme.colorScheme.error,
-                                        ),
-                                        tooltip: 'Delete',
-                                        onPressed: () =>
-                                            _deleteFund(funds, index),
-                                      ),
-                                    ],
-                                  ),
-                                  Text(
-                                    'Balance: ₹${f.balance.toStringAsFixed(2)} / Target: ₹${f.targetAmount.toStringAsFixed(2)}',
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    remainingToTarget <= 0
-                                        ? 'Goal Reached!'
-                                        : 'Remaining to Target: ₹${remainingToTarget.toStringAsFixed(2)}',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: remainingToTarget <= 0
-                                          ? theme.colorScheme.tertiary
-                                          : theme.colorScheme.primary,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  LinearProgressIndicator(value: progress),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    'Monthly: ₹${f.monthlyContribution.toStringAsFixed(2)} | Contributed: ₹${contributed.toStringAsFixed(2)}',
-                                    style: compactMutedStyle(context),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Contribute'),
+                    onPressed: () =>
+                        _contribute(funds, contribThisMonth, index),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.remove_rounded, size: 18),
+                    label: const Text('Spend'),
+                    onPressed: f.balance <= 0
+                        ? null
+                        : () => _withdraw(funds, index),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

@@ -62,6 +62,7 @@ class AppState extends ChangeNotifier {
         _loadIncomeSources(),
       ]);
 
+      _recomputeLiabilityPaymentsForActivePeriod();
       _recomputeFundContributionsForActivePeriod();
     } catch (e, st) {
       logError(e, st);
@@ -81,13 +82,6 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadLiabilities() async {
     liabilities = await RMinderDatabase.instance.getAllLiabilities();
-    _paidLiabilitiesThisMonth.clear();
-    for (var l in liabilities) {
-      if (l.id != null) {
-        _paidLiabilitiesThisMonth[l.id!] = await RMinderDatabase.instance
-            .sumPaidForLiabilityInMonth(l.id!, activePeriodStart!);
-      }
-    }
   }
 
   Future<void> _loadSinkingFunds() async {
@@ -107,6 +101,64 @@ class AppState extends ChangeNotifier {
     return DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
   }
 
+  static bool _isPreviousPeriodCloseTransferAtBoundary(
+    models.Transaction t,
+    DateTime periodStart,
+  ) {
+    final note = t.note;
+    if (note == null || !note.startsWith('Period close ')) return false;
+    return t.date.isAtSameMomentAs(periodStart);
+  }
+
+  /// Pure helper to sum debt payments per liability within [periodStart, periodEndExclusive).
+  static Map<int, double> computePaidByLiabilityForPeriod({
+    required List<models.Liability> liabilities,
+    required List<models.Transaction> transactions,
+    required DateTime periodStart,
+    required DateTime periodEndExclusive,
+  }) {
+    final result = <int, double>{};
+    if (liabilities.isEmpty) return result;
+
+    final paidByCategory = <int, double>{};
+    for (final t in transactions) {
+      if (t.date.isBefore(periodStart) || !t.date.isBefore(periodEndExclusive)) {
+        continue;
+      }
+      if (_isPreviousPeriodCloseTransferAtBoundary(t, periodStart)) {
+        continue;
+      }
+      paidByCategory[t.categoryId] =
+          (paidByCategory[t.categoryId] ?? 0.0) + t.amount;
+    }
+
+    for (final liab in liabilities) {
+      final liabId = liab.id;
+      if (liabId == null) continue;
+      final paid = paidByCategory[liab.budgetCategoryId] ?? 0.0;
+      result[liabId] = paid > 0 ? paid : 0.0;
+    }
+    return result;
+  }
+
+  void _recomputeLiabilityPaymentsForActivePeriod() {
+    _paidLiabilitiesThisMonth.clear();
+    if (liabilities.isEmpty) return;
+
+    final now = DateTime.now();
+    final start = activePeriodStart ?? DateTime(now.year, now.month, 1);
+    final endExclusive = _activePeriodEndExclusive();
+
+    _paidLiabilitiesThisMonth.addAll(
+      computePaidByLiabilityForPeriod(
+        liabilities: liabilities,
+        transactions: transactions,
+        periodStart: start,
+        periodEndExclusive: endExclusive,
+      ),
+    );
+  }
+
   void _recomputeFundContributionsForActivePeriod() {
     _contributedToFundsThisMonth.clear();
     if (sinkingFunds.isEmpty) return;
@@ -120,6 +172,7 @@ class AppState extends ChangeNotifier {
       // Match reports logic: count only positive savings transactions in active period.
       if (t.amount <= 0) continue;
       if (t.date.isBefore(start) || !t.date.isBefore(endExclusive)) continue;
+      if (_isPreviousPeriodCloseTransferAtBoundary(t, start)) continue;
       contributionByCategory[t.categoryId] =
           (contributionByCategory[t.categoryId] ?? 0.0) + t.amount;
     }

@@ -1171,15 +1171,13 @@ class RMinderDatabase {
     });
   }
 
-  // Sum of paid transactions for a liability for a given month
-  Future<double> sumPaidForLiabilityInMonth(
-    int liabilityId,
-    DateTime month,
-  ) async {
+  // Sum of paid transactions for a liability within an exact period [periodStart, periodEndExclusive)
+  Future<double> sumPaidForLiabilityInPeriod(
+    int liabilityId, {
+    required DateTime periodStart,
+    required DateTime periodEndExclusive,
+  }) async {
     final db = await instance.database;
-    final start = DateTime(month.year, month.month, 1);
-    final end = DateTime(month.year, month.month + 1, 1);
-    // Look up categoryId
     final liabs = await db.query(
       'liabilities',
       columns: ['budgetCategoryId'],
@@ -1190,10 +1188,28 @@ class RMinderDatabase {
     final catId = liabs.first['budgetCategoryId'] as int;
     final result = await db.rawQuery(
       'SELECT SUM(amount) as total FROM transactions WHERE categoryId = ? AND date >= ? AND date < ?',
-      [catId, start.toIso8601String(), end.toIso8601String()],
+      [
+        catId,
+        periodStart.toIso8601String(),
+        periodEndExclusive.toIso8601String(),
+      ],
     );
     final total = (result.first['total'] ?? 0) as num;
     return total.toDouble();
+  }
+
+  // Sum of paid transactions for a liability for a given calendar month
+  Future<double> sumPaidForLiabilityInMonth(
+    int liabilityId,
+    DateTime month,
+  ) async {
+    final start = DateTime(month.year, month.month, 1);
+    final end = DateTime(month.year, month.month + 1, 1);
+    return sumPaidForLiabilityInPeriod(
+      liabilityId,
+      periodStart: start,
+      periodEndExclusive: end,
+    );
   }
 
   // Sum of extra payments recorded for a liability in a given month
@@ -1362,10 +1378,13 @@ class RMinderDatabase {
         if (transferCategoryId == null) {
           throw ArgumentError('transferCategoryId is required for $action');
         }
+        // Timestamp strictly before closeAt/nextStart so this closing-period
+        // transfer belongs to the closed period and never counts in the new one.
+        final transferDate = closeAt.subtract(const Duration(milliseconds: 1));
         await txn.insert('transactions', {
           'categoryId': transferCategoryId,
           'amount': totalLeftover,
-          'date': closeAt.toIso8601String(),
+          'date': transferDate.toIso8601String(),
           'note': transferNote,
         });
         await _adjustLiabilityBalanceForCategory(

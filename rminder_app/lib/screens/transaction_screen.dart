@@ -6,6 +6,7 @@ import '../models/models.dart' as models;
 import '../utils/logger.dart';
 import '../utils/currency_input_formatter.dart';
 import '../utils/mutation_guard.dart';
+import '../theme/app_theme.dart';
 import '../widgets/compact_cards.dart';
 import '../main.dart' show buildGlobalAppBarActions;
 
@@ -26,11 +27,34 @@ class _TransactionsPageState extends State<TransactionsPage> {
   double? _filterMinAmount;
   double? _filterMaxAmount;
 
-  String _formatIsoDate(DateTime d) {
-    final y = d.year.toString().padLeft(4, '0');
-    final m = d.month.toString().padLeft(2, '0');
-    final da = d.day.toString().padLeft(2, '0');
-    return '$y-$m-$da';
+  String _formatFriendlyDate(DateTime d) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final dateOnly = DateTime(d.year, d.month, d.day);
+    final diff = today.difference(dateOnly).inDays;
+    if (diff == 0) return 'Today';
+    if (diff == 1) return 'Yesterday';
+    const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    final wd = weekdays[d.weekday - 1];
+    final mon = months[d.month - 1];
+    if (d.year == now.year) {
+      return '$wd, ${d.day} $mon';
+    }
+    return '$wd, ${d.day} $mon ${d.year}';
   }
 
   String _formatShortDate(DateTime d) {
@@ -104,9 +128,12 @@ class _TransactionsPageState extends State<TransactionsPage> {
             txn.date.month == _filterMonthDate!.month;
       }
       bool byAmount = true;
-      if (_filterMinAmount != null) byAmount = txn.amount >= _filterMinAmount!;
-      if (_filterMaxAmount != null)
+      if (_filterMinAmount != null) {
+        byAmount = txn.amount >= _filterMinAmount!;
+      }
+      if (_filterMaxAmount != null) {
         byAmount = byAmount && txn.amount <= _filterMaxAmount!;
+      }
       return byCategory && byDebt && byDate && byAmount;
     }).toList();
   }
@@ -128,35 +155,48 @@ class _TransactionsPageState extends State<TransactionsPage> {
     return ('-$symbol$v', false);
   }
 
-  (String label, Color color) _movementLabel(
+  (String label, Color color, Color bgColor, IconData icon) _movementStyle(
     BuildContext context,
     AppState state,
     models.Transaction t,
   ) {
-    final scheme = Theme.of(context).colorScheme;
+    final fin = context.financeColors;
     final isDebt = state.liabilities.any(
       (l) => l.budgetCategoryId == t.categoryId,
     );
     if (isDebt) {
+      final isPos = t.amount >= 0;
       return (
-        t.amount >= 0 ? 'Debt payment' : 'Debt adjustment',
-        t.amount >= 0 ? scheme.primary : scheme.error,
+        isPos ? 'Debt payment' : 'Debt adjustment',
+        isPos ? fin.debt : fin.negative,
+        isPos ? fin.debtContainer : fin.negativeContainer,
+        Icons.credit_card_outlined,
       );
     }
     final isSaving = _isSinkingFundCategory(state, t.categoryId);
     if (isSaving) {
+      final isPos = t.amount >= 0;
       return (
-        t.amount >= 0 ? 'Savings contribution' : 'Savings withdrawal',
-        t.amount >= 0 ? scheme.tertiary : scheme.error,
+        isPos ? 'Savings contribution' : 'Savings withdrawal',
+        isPos ? fin.savings : fin.negative,
+        isPos ? fin.savingsContainer : fin.negativeContainer,
+        Icons.savings_outlined,
       );
     }
-    return ('Expense', scheme.secondary);
+    return (
+      'Expense',
+      fin.expense,
+      fin.expenseContainer,
+      Icons.shopping_bag_outlined,
+    );
   }
 
   List<Widget> _buildGroupedTransactionWidgets(
     BuildContext context,
     AppState state,
   ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
     final txns = List<models.Transaction>.from(_getFilteredTransactions(state));
     txns.sort((a, b) {
       final d = b.date.compareTo(a.date);
@@ -166,119 +206,70 @@ class _TransactionsPageState extends State<TransactionsPage> {
       return bid.compareTo(aid);
     });
 
-    final List<Widget> children = [];
-    DateTime? currentDate;
-
+    // Group transactions by date preserving descending order
+    final List<DateTime> orderedDates = [];
+    final Map<DateTime, List<models.Transaction>> byDate = {};
     for (final t in txns) {
       final dateOnly = DateTime(t.date.year, t.date.month, t.date.day);
-      final cat = state.categories.firstWhere(
-        (c) => c.id == t.categoryId,
-        orElse: () => models.BudgetCategory(
-          id: -1,
-          name: 'Unknown',
-          budgetLimit: 0,
-          spent: 0,
-        ),
-      );
+      if (!byDate.containsKey(dateOnly)) {
+        orderedDates.add(dateOnly);
+        byDate[dateOnly] = [];
+      }
+      byDate[dateOnly]!.add(t);
+    }
 
-      if (currentDate == null || dateOnly != currentDate) {
-        if (currentDate != null) {
-          children.add(const Divider(height: 24));
+    final List<Widget> children = [];
+    for (final dateOnly in orderedDates) {
+      final dayTxns = byDate[dateOnly]!;
+      double dayTotal = 0.0;
+      for (final t in dayTxns) {
+        if (_isSinkingFundCategory(state, t.categoryId)) {
+          dayTotal += t.amount;
+        } else {
+          dayTotal -= t.amount.abs();
         }
-        currentDate = dateOnly;
-        children.add(
-          Text(
-            _formatIsoDate(dateOnly),
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-          ),
-        );
-        children.add(const Divider());
       }
-
-      final (displayAmount, isPositive) = _signedAmountForDisplay(state, t);
-      final amountColor = isPositive ? Colors.green : Colors.red;
-      final isDebt = state.liabilities.any(
-        (l) => l.budgetCategoryId == t.categoryId,
-      );
-      final isSaving = _isSinkingFundCategory(state, t.categoryId);
-      final (movementLabel, movementColor) = _movementLabel(context, state, t);
-      IconData leadingIcon = Icons.shopping_bag;
-      if (isDebt) {
-        leadingIcon = Icons.savings;
-      } else if (isSaving) {
-        leadingIcon = Icons.attach_money;
-      }
+      final dayTotalStr = dayTotal >= 0
+          ? '+₹${dayTotal.toStringAsFixed(2)}'
+          : '-₹${dayTotal.abs().toStringAsFixed(2)}';
 
       children.add(
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 12.0),
-                    child: Icon(
-                      leadingIcon,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                  Expanded(
-                    child: Text(
-                      cat.name,
-                      style: Theme.of(context).textTheme.bodyLarge,
-                    ),
-                  ),
-                  Text(
-                    displayAmount,
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                      color: amountColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: 'Edit',
-                    icon: const Icon(Icons.edit, color: Colors.blue),
-                    onPressed: () => _showEditTransactionDialog(state, t),
-                  ),
-                  IconButton(
-                    tooltip: 'Delete',
-                    icon: const Icon(Icons.delete, color: Colors.red),
-                    onPressed: () => _confirmDeleteTransaction(t),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: movementColor.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: movementColor.withValues(alpha: 0.35),
-                  ),
+              Text(
+                _formatFriendlyDate(dateOnly),
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w700,
                 ),
-                child: Text(
-                  movementLabel,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: movementColor,
+              ),
+              Text(
+                dayTotalStr,
+                style: tabularAmountStyle(
+                  theme.textTheme.labelMedium?.copyWith(
+                    color: dayTotal >= 0 ? fin.positive : theme.colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
-              if (t.note != null && t.note!.trim().isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  'note: ${t.note!}',
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(color: Colors.grey[700]),
-                ),
+            ],
+          ),
+        ),
+      );
+
+      children.add(
+        CompactSectionCard(
+          padding: EdgeInsets.zero,
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Column(
+            children: [
+              for (var i = 0; i < dayTxns.length; i++) ...[
+                _buildTransactionRow(context, state, dayTxns[i]),
+                if (i < dayTxns.length - 1)
+                  const Divider(indent: 66, endIndent: 14),
               ],
             ],
           ),
@@ -286,11 +277,230 @@ class _TransactionsPageState extends State<TransactionsPage> {
       );
     }
 
-    if (children.isNotEmpty) {
-      children.add(const Divider(height: 24));
+    return children;
+  }
+
+  Widget _buildTransactionRow(
+    BuildContext context,
+    AppState state,
+    models.Transaction t,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    final cat = state.categories.firstWhere(
+      (c) => c.id == t.categoryId,
+      orElse: () => models.BudgetCategory(
+        id: -1,
+        name: 'Unknown',
+        budgetLimit: 0,
+        spent: 0,
+      ),
+    );
+    final (displayAmount, isPositive) = _signedAmountForDisplay(state, t);
+    final amountColor = isPositive ? fin.positive : theme.colorScheme.onSurface;
+    final (movementLabel, movementColor, movementBg, leadingIcon) =
+        _movementStyle(context, state, t);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _showEditTransactionDialog(state, t),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              CategoryIconBadge(
+                icon: leadingIcon,
+                color: movementColor,
+                backgroundColor: movementBg,
+                size: 40,
+                iconSize: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      cat.name,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        StatusPill(
+                          label: movementLabel,
+                          color: movementColor,
+                          backgroundColor: movementBg,
+                        ),
+                        if (t.note != null && t.note!.trim().isNotEmpty)
+                          Text(
+                            t.note!.trim(),
+                            style: compactMutedStyle(context),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                displayAmount,
+                style: tabularAmountStyle(
+                  theme.textTheme.titleMedium?.copyWith(
+                    color: amountColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              PopupMenuButton<String>(
+                iconSize: 20,
+                padding: EdgeInsets.zero,
+                tooltip: 'Actions',
+                onSelected: (value) {
+                  if (value == 'edit') {
+                    _showEditTransactionDialog(state, t);
+                  } else if (value == 'delete') {
+                    _confirmDeleteTransaction(t);
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'edit',
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.edit_outlined),
+                      title: Text('Edit'),
+                    ),
+                  ),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: ListTile(
+                      dense: true,
+                      leading: Icon(Icons.delete_outline),
+                      title: Text('Delete'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _clearAllFilters() {
+    setState(() {
+      _filterCategory = null;
+      _filterSingleDate = null;
+      _filterStartDate = null;
+      _filterEndDate = null;
+      _filterMonthDate = null;
+      _filterMinAmount = null;
+      _filterMaxAmount = null;
+      _hideDebt = false;
+    });
+  }
+
+  Widget _buildActiveFilterChips(BuildContext context) {
+    final chips = <Widget>[];
+    if (_filterCategory != null) {
+      chips.add(
+        InputChip(
+          label: Text(_filterCategory!.name),
+          onDeleted: () => setState(() => _filterCategory = null),
+        ),
+      );
+    }
+    if (_hideDebt) {
+      chips.add(
+        InputChip(
+          label: const Text('Hide debt'),
+          onDeleted: () => setState(() => _hideDebt = false),
+        ),
+      );
+    }
+    if (_filterSingleDate != null) {
+      chips.add(
+        InputChip(
+          label: Text(_formatShortDate(_filterSingleDate!)),
+          onDeleted: () => setState(() => _filterSingleDate = null),
+        ),
+      );
+    } else if (_filterStartDate != null && _filterEndDate != null) {
+      chips.add(
+        InputChip(
+          label: Text(
+            '${_formatShortDate(_filterStartDate!)} – ${_formatShortDate(_filterEndDate!)}',
+          ),
+          onDeleted: () => setState(() {
+            _filterStartDate = null;
+            _filterEndDate = null;
+          }),
+        ),
+      );
+    } else if (_filterMonthDate != null) {
+      chips.add(
+        InputChip(
+          label: Text(_formatMonthYear(_filterMonthDate!)),
+          onDeleted: () => setState(() => _filterMonthDate = null),
+        ),
+      );
+    }
+    if (_filterMinAmount != null || _filterMaxAmount != null) {
+      final minLabel = _filterMinAmount != null
+          ? '₹${_filterMinAmount!.toStringAsFixed(0)}'
+          : '0';
+      final maxLabel = _filterMaxAmount != null
+          ? '₹${_filterMaxAmount!.toStringAsFixed(0)}'
+          : '∞';
+      chips.add(
+        InputChip(
+          label: Text('$minLabel – $maxLabel'),
+          onDeleted: () => setState(() {
+            _filterMinAmount = null;
+            _filterMaxAmount = null;
+          }),
+        ),
+      );
     }
 
-    return children;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final chip in chips)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: chip,
+                    ),
+                ],
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: _clearAllFilters,
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
   }
 
   int _activeFilterCount() {
@@ -324,9 +534,12 @@ class _TransactionsPageState extends State<TransactionsPage> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      DropdownButton<models.BudgetCategory>(
-                        value: selectedCategory,
+                      DropdownButtonFormField<models.BudgetCategory>(
+                        initialValue: selectedCategory,
                         isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Category',
+                        ),
                         items: state.categories
                             .map(
                               (cat) => DropdownMenuItem(
@@ -338,16 +551,20 @@ class _TransactionsPageState extends State<TransactionsPage> {
                         onChanged: (cat) =>
                             setDialogState(() => selectedCategory = cat),
                       ),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: amountController,
-                        decoration: const InputDecoration(labelText: 'Amount'),
+                        decoration: const InputDecoration(
+                          labelText: 'Amount',
+                          prefixText: '₹ ',
+                        ),
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: false,
                           signed: false,
                         ),
                         inputFormatters: [CurrencyInputFormatter()],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: noteController,
                         decoration: const InputDecoration(
@@ -377,8 +594,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                             firstDate: DateTime(2000),
                             lastDate: DateTime(2100),
                           );
-                          if (picked != null)
+                          if (picked != null) {
                             setDialogState(() => selectedDate = picked);
+                          }
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -510,9 +728,12 @@ class _TransactionsPageState extends State<TransactionsPage> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      DropdownButton<models.BudgetCategory>(
-                        value: selectedCategory,
+                      DropdownButtonFormField<models.BudgetCategory>(
+                        initialValue: selectedCategory,
                         isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Category',
+                        ),
                         items: state.categories
                             .map(
                               (cat) => DropdownMenuItem(
@@ -524,16 +745,20 @@ class _TransactionsPageState extends State<TransactionsPage> {
                         onChanged: (cat) =>
                             setDialogState(() => selectedCategory = cat),
                       ),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: amountController,
-                        decoration: const InputDecoration(labelText: 'Amount'),
+                        decoration: const InputDecoration(
+                          labelText: 'Amount',
+                          prefixText: '₹ ',
+                        ),
                         keyboardType: const TextInputType.numberWithOptions(
                           decimal: false,
                           signed: false,
                         ),
                         inputFormatters: [CurrencyInputFormatter()],
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
                       TextField(
                         controller: noteController,
                         decoration: const InputDecoration(
@@ -563,8 +788,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                             firstDate: DateTime(2000),
                             lastDate: DateTime(2100),
                           );
-                          if (picked != null)
+                          if (picked != null) {
                             setDialogState(() => selectedDate = picked);
+                          }
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -678,7 +904,10 @@ class _TransactionsPageState extends State<TransactionsPage> {
             child: const Text('Cancel'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('Delete'),
           ),
@@ -758,9 +987,11 @@ class _TransactionsPageState extends State<TransactionsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    DropdownButton<models.BudgetCategory>(
-                      value: tempCategory,
-                      hint: const Text('Category'),
+                    DropdownButtonFormField<models.BudgetCategory?>(
+                      initialValue: tempCategory,
+                      decoration: const InputDecoration(
+                        labelText: 'Category',
+                      ),
                       isExpanded: true,
                       items: [
                         const DropdownMenuItem(
@@ -837,8 +1068,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                             firstDate: DateTime(2000),
                             lastDate: DateTime(2100),
                           );
-                          if (picked != null)
+                          if (picked != null) {
                             setDialogState(() => tempSingleDate = picked);
+                          }
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -983,8 +1215,9 @@ class _TransactionsPageState extends State<TransactionsPage> {
                               ],
                             ),
                           );
-                          if (selected != null)
+                          if (selected != null) {
                             setDialogState(() => tempMonthDate = selected);
+                          }
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -1048,12 +1281,14 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                           : amountRange.end,
                                     );
                                     final newMin = clamped.toStringAsFixed(0);
-                                    if (minAmountController.text != newMin)
+                                    if (minAmountController.text != newMin) {
                                       minAmountController.text = newMin;
+                                    }
                                     if (amountRange.end < clamped) {
                                       final newMax = clamped.toStringAsFixed(0);
-                                      if (maxAmountController.text != newMax)
+                                      if (maxAmountController.text != newMax) {
                                         maxAmountController.text = newMax;
+                                      }
                                     }
                                   }
                                 }
@@ -1085,12 +1320,14 @@ class _TransactionsPageState extends State<TransactionsPage> {
                                       clamped,
                                     );
                                     final newMax = clamped.toStringAsFixed(0);
-                                    if (maxAmountController.text != newMax)
+                                    if (maxAmountController.text != newMax) {
                                       maxAmountController.text = newMax;
+                                    }
                                     if (amountRange.start > clamped) {
                                       final newMin = clamped.toStringAsFixed(0);
-                                      if (minAmountController.text != newMin)
+                                      if (minAmountController.text != newMin) {
                                         minAmountController.text = newMin;
+                                      }
                                     }
                                   }
                                 }
@@ -1205,88 +1442,98 @@ class _TransactionsPageState extends State<TransactionsPage> {
   @override
   Widget build(BuildContext context) {
     try {
-      return Scaffold(
-        appBar: AppBar(
-          title: const Text('Transactions'),
-          actions: buildGlobalAppBarActions(context),
-        ),
-        body: Consumer<AppState>(
-          builder: (context, appState, child) {
-            if (appState.isLoading) {
-              return const Center(child: CircularProgressIndicator());
-            }
+      return Consumer<AppState>(
+        builder: (context, appState, child) {
+          final filteredTxns = _getFilteredTransactions(appState);
+          final filterCount = _activeFilterCount();
 
-            final filteredTxns = _getFilteredTransactions(appState);
-
-            return Padding(
-              padding: kCompactPagePadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CompactSectionHeader(
-                    title: 'Transactions',
-                    subtitle:
-                        '${filteredTxns.length} item(s) shown${_activeFilterCount() > 0 ? ' • ${_activeFilterCount()} active filter(s)' : ''}',
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('Transactions'),
+              actions: [
+                IconButton(
+                  tooltip: 'Filter transactions',
+                  icon: Badge(
+                    isLabelVisible: filterCount > 0,
+                    label: Text('$filterCount'),
+                    child: const Icon(Icons.tune_rounded),
+                  ),
+                  onPressed: () => _showFilterDialog(appState),
+                ),
+                ...buildGlobalAppBarActions(context),
+              ],
+            ),
+            floatingActionButton: appState.categories.isEmpty
+                ? null
+                : FloatingActionButton.extended(
+                    onPressed: () => _showAddTransactionDialog(appState),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add'),
+                  ),
+            body: appState.isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.filter_list),
-                          label: const Text('Filter'),
-                          onPressed: () => _showFilterDialog(appState),
+                        CompactSectionHeader(
+                          title: 'Activity',
+                          subtitle:
+                              '${filteredTxns.length} transaction${filteredTxns.length == 1 ? '' : 's'}${filterCount > 0 ? ' • $filterCount filter${filterCount == 1 ? '' : 's'} active' : ''}',
+                          trailing: OutlinedButton.icon(
+                            icon: const Icon(Icons.filter_list, size: 18),
+                            label: Text(
+                              filterCount > 0
+                                  ? 'Filter ($filterCount)'
+                                  : 'Filter',
+                            ),
+                            onPressed: () => _showFilterDialog(appState),
+                          ),
                         ),
-                        const SizedBox(width: 8),
-                        ElevatedButton.icon(
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add'),
-                          onPressed: appState.categories.isEmpty
-                              ? null
-                              : () => _showAddTransactionDialog(appState),
+                        if (filterCount > 0) _buildActiveFilterChips(context),
+                        Expanded(
+                          child: appState.categories.isEmpty
+                              ? const CompactEmptyState(
+                                  icon: Icons.category_outlined,
+                                  title: 'No categories available',
+                                  message:
+                                      'Create a budget category first, then record your transactions here.',
+                                )
+                              : filteredTxns.isEmpty
+                              ? CompactEmptyState(
+                                  icon: Icons.receipt_long_outlined,
+                                  title: filterCount > 0
+                                      ? 'No matching transactions'
+                                      : 'No transactions yet',
+                                  message: filterCount > 0
+                                      ? 'Try clearing or adjusting your active filters.'
+                                      : 'Tap Add below to record your first expense, payment, or contribution.',
+                                  action: filterCount > 0
+                                      ? OutlinedButton(
+                                          onPressed: _clearAllFilters,
+                                          child: const Text('Clear filters'),
+                                        )
+                                      : null,
+                                )
+                              : Scrollbar(
+                                  controller: _txScroll,
+                                  thumbVisibility: true,
+                                  child: ListView(
+                                    controller: _txScroll,
+                                    padding: const EdgeInsets.only(bottom: 88),
+                                    children: _buildGroupedTransactionWidgets(
+                                      context,
+                                      appState,
+                                    ),
+                                  ),
+                                ),
                         ),
                       ],
                     ),
                   ),
-                  if (_activeFilterCount() > 0) ...[
-                    const SizedBox(height: 4),
-                    CompactStateBanner(
-                      message:
-                          'Filters are active. Use Filter > Clear to reset the list.',
-                      icon: Icons.filter_alt_outlined,
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: appState.categories.isEmpty
-                        ? const CompactEmptyState(
-                            icon: Icons.category_outlined,
-                            title: 'No categories available',
-                            message:
-                                'Create a budget category first, then add transactions.',
-                          )
-                        : filteredTxns.isEmpty
-                        ? const CompactEmptyState(
-                            icon: Icons.receipt_long_outlined,
-                            title: 'No matching transactions',
-                            message:
-                                'Try adjusting filters or add a new transaction.',
-                          )
-                        : Scrollbar(
-                            controller: _txScroll,
-                            thumbVisibility: true,
-                            child: ListView(
-                              controller: _txScroll,
-                              children: _buildGroupedTransactionWidgets(
-                                context,
-                                appState,
-                              ),
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
+          );
+        },
       );
     } catch (e, st) {
       logError(e, st);

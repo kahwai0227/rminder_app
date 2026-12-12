@@ -26,7 +26,10 @@ class _UserGuideDialogState extends State<_UserGuideDialog> {
 
   void _next() {
     if (_index < _pages.length - 1) {
-      _controller.nextPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      _controller.nextPage(
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
     } else {
       Navigator.of(context).pop();
     }
@@ -34,61 +37,75 @@ class _UserGuideDialogState extends State<_UserGuideDialog> {
 
   void _prev() {
     if (_index > 0) {
-      _controller.previousPage(duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+      _controller.previousPage(
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
-  List<_GuidePage> get _pages => [
-        _GuidePage(
-          icon: Icons.account_balance_wallet,
-          title: 'Budget',
-          bullets: const [
-            'Set monthly limits for your categories',
-            'See how much you have left to spend',
-          ],
-        ),
-        _GuidePage(
-          icon: Icons.list,
-          title: 'Transactions',
-          bullets: const [
-            'Add and edit spending entries',
-            'Filter by category, amount, or date',
-          ],
-        ),
-        _GuidePage(
-          icon: Icons.attach_money,
-          title: 'Savings (Sinking funds)',
-          bullets: const [
-            'Plan and track savings goals',
-            'Contribute (+) or spend (-) from a fund',
-          ],
-        ),
-        _GuidePage(
-          icon: Icons.savings,
-          title: 'Liabilities',
-          bullets: const [
-            'Track balances and minimum payments',
-            'Log payments and optional extra amounts',
-          ],
-        ),
-        _GuidePage(
-          icon: Icons.pie_chart,
-          title: 'Reports & Periods',
-          bullets: const [
-            'Review spending for the active period',
-            'Use the menu to “Close period” when you’re ready',
-          ],
-        ),
-      ];
+  List<_GuidePage> get _pages => const [
+    _GuidePage(
+      icon: Icons.account_balance_wallet_rounded,
+      title: 'Zero-Based Budget',
+      bullets: [
+        'Add your income sources and assign every cent a purpose',
+        'Track live spending progress across each category',
+      ],
+    ),
+    _GuidePage(
+      icon: Icons.receipt_long_rounded,
+      title: 'Quick Transactions',
+      bullets: [
+        'Log expenses, debt payments, and savings in seconds',
+        'Filter by category, amount range, or date period',
+      ],
+    ),
+    _GuidePage(
+      icon: Icons.savings_rounded,
+      title: 'Savings & Sinking Funds',
+      bullets: [
+        'Build dedicated goals for emergencies or upcoming plans',
+        'Contribute toward targets or spend directly from a fund',
+      ],
+    ),
+    _GuidePage(
+      icon: Icons.credit_card_rounded,
+      title: 'Debt & Liabilities',
+      bullets: [
+        'Monitor balances and monthly minimum payments',
+        'Log extra payments to pay off debt faster',
+      ],
+    ),
+    _GuidePage(
+      icon: Icons.pie_chart_rounded,
+      title: 'Reports & Periods',
+      bullets: [
+        'Review allocation charts and multi-period trends',
+        'Use the menu to “Close period” when your cycle ends',
+      ],
+    ),
+  ];
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return AlertDialog(
-      title: const Text('Welcome to RMinder'),
+      title: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          const Text('Welcome to RMinder'),
+          Text(
+            '${_index + 1}/${_pages.length}',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
       content: SizedBox(
-        width: 420,
-        height: 360,
+        width: 360,
+        height: 310,
         child: Column(
           children: [
             Expanded(
@@ -99,30 +116,37 @@ class _UserGuideDialogState extends State<_UserGuideDialog> {
                 itemBuilder: (ctx, i) => _GuidePageView(page: _pages[i]),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                _pages.length,
-                (i) => Container(
-                  width: 8,
+              children: List.generate(_pages.length, (i) {
+                final active = i == _index;
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  width: active ? 22 : 8,
                   height: 8,
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
+                  margin: const EdgeInsets.symmetric(horizontal: 3),
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: i == _index
+                    borderRadius: BorderRadius.circular(999),
+                    color: active
                         ? theme.colorScheme.primary
-                        : theme.colorScheme.primary.withValues(alpha: 0.3),
+                        : theme.colorScheme.outlineVariant,
                   ),
-                ),
-              ),
+                );
+              }),
             ),
           ],
         ),
       ),
       actions: [
-        TextButton(onPressed: _index == 0 ? null : _prev, child: const Text('Previous')),
-        ElevatedButton(onPressed: _next, child: Text(_index == _pages.length - 1 ? 'Done' : 'Next')),
+        TextButton(
+          onPressed: _index == 0 ? null : _prev,
+          child: const Text('Back'),
+        ),
+        FilledButton(
+          onPressed: _next,
+          child: Text(_index == _pages.length - 1 ? 'Get Started' : 'Next'),
+        ),
       ],
     );
   }
@@ -132,7 +156,11 @@ class _GuidePage {
   final IconData icon;
   final String title;
   final List<String> bullets;
-  const _GuidePage({required this.icon, required this.title, required this.bullets});
+  const _GuidePage({
+    required this.icon,
+    required this.title,
+    required this.bullets,
+  });
 }
 
 class _GuidePageView extends StatelessWidget {
@@ -146,21 +174,51 @@ class _GuidePageView extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Icon(page.icon, size: 56, color: theme.colorScheme.primary),
-        const SizedBox(height: 12),
-        Text(page.title, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-        const SizedBox(height: 12),
-        ...page.bullets.map((b) => Padding(
-              padding: const EdgeInsets.symmetric(vertical: 4.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('• '),
-                  Flexible(child: Text(b, textAlign: TextAlign.center)),
-                ],
-              ),
-            )),
+        Container(
+          width: 76,
+          height: 76,
+          decoration: BoxDecoration(
+            color: theme.colorScheme.primary.withValues(alpha: 0.12),
+            shape: BoxShape.circle,
+          ),
+          child: Icon(page.icon, size: 38, color: theme.colorScheme.primary),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          page.title,
+          style: theme.textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 14),
+        ...page.bullets.map(
+          (b) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(
+                    Icons.check_circle_outline_rounded,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    b,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

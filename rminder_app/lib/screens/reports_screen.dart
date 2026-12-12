@@ -13,44 +13,15 @@ import '../services/notification_service.dart';
 import '../services/alerts_service.dart';
 import '../services/overview_input_selector_service.dart';
 import '../services/overview_metrics_service.dart';
+import '../theme/app_theme.dart';
 import '../widgets/compact_cards.dart';
+import '../widgets/overview_hero_card.dart';
 import 'user_guide.dart' show showUserGuide;
 
 class ReportingPage extends StatefulWidget {
   const ReportingPage({super.key});
   @override
   State<ReportingPage> createState() => _ReportingPageState();
-}
-
-class _OverviewStat extends StatelessWidget {
-  final String title;
-  final double amount;
-  final Color color;
-
-  const _OverviewStat({
-    required this.title,
-    required this.amount,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final displayAmount = amount.abs() < 0.005 ? 0.0 : amount;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Text(title, style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 4),
-        Text(
-          '₹${displayAmount.toStringAsFixed(2)}',
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            color: color,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 class _PeriodComparisonTotals {
@@ -88,25 +59,61 @@ class _PeriodComparisonLineChart extends StatelessWidget {
           FlSpot(i.toDouble(), valueOf(points[i].totals)),
       ],
       isCurved: true,
+      preventCurveOverShooting: true,
       color: color,
-      barWidth: 2.5,
-      dotData: const FlDotData(show: true),
+      barWidth: 2.6,
+      isStrokeCapRound: true,
+      dotData: FlDotData(
+        show: true,
+        getDotPainter: (spot, pct, bar, index) => FlDotCirclePainter(
+          radius: 3.5,
+          color: color,
+          strokeWidth: 1.5,
+          strokeColor: Colors.white,
+        ),
+      ),
+      belowBarData: BarAreaData(
+        show: true,
+        gradient: LinearGradient(
+          colors: [
+            color.withValues(alpha: 0.16),
+            color.withValues(alpha: 0.0),
+          ],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+      ),
     );
   }
 
   String _shortLabel(DateTime d) => '${d.day}/${d.month}';
 
+  String _formatAxisAmount(double value) {
+    if (value >= 100000) {
+      return '₹${(value / 1000).toStringAsFixed(0)}k';
+    }
+    if (value >= 1000) {
+      final k = value / 1000;
+      return '₹${k.toStringAsFixed(k >= 10 ? 0 : 1)}k';
+    }
+    return '₹${value.toStringAsFixed(0)}';
+  }
+
   String _metricLine(String label, double value) {
     final left = label.padRight(9);
-    final amount = '\$${value.toStringAsFixed(2)}'.padLeft(12);
+    final amount = '₹${value.toStringAsFixed(2)}'.padLeft(12);
     return '$left: $amount';
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final fin = context.financeColors;
     if (points.isEmpty) {
-      return const Text('No period data available yet.');
+      return Text(
+        'No period data available yet.',
+        style: compactMutedStyle(context),
+      );
     }
 
     final maxY = points
@@ -125,15 +132,15 @@ class _PeriodComparisonLineChart extends StatelessWidget {
         ? 2
         : 3;
 
-    final spendingColor = theme.colorScheme.error;
-    final debtColor = theme.colorScheme.primary;
-    final savingsColor = theme.colorScheme.tertiary;
+    final spendingColor = fin.negative;
+    final debtColor = fin.debt;
+    final savingsColor = fin.savings;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          height: 240,
+          height: 230,
           child: LineChart(
             LineChartData(
               minX: 0,
@@ -144,15 +151,26 @@ class _PeriodComparisonLineChart extends StatelessWidget {
                 show: true,
                 drawVerticalLine: false,
                 horizontalInterval: chartMaxY / 4,
+                getDrawingHorizontalLine: (_) => FlLine(
+                  color: theme.colorScheme.outlineVariant.withValues(
+                    alpha: 0.6,
+                  ),
+                  strokeWidth: 1,
+                  dashArray: const [4, 4],
+                ),
               ),
               borderData: FlBorderData(
                 show: true,
                 border: Border(
                   left: BorderSide(
-                    color: theme.dividerColor.withValues(alpha: 0.5),
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.6,
+                    ),
                   ),
                   bottom: BorderSide(
-                    color: theme.dividerColor.withValues(alpha: 0.5),
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.6,
+                    ),
                   ),
                 ),
               ),
@@ -166,10 +184,18 @@ class _PeriodComparisonLineChart extends StatelessWidget {
                 leftTitles: AxisTitles(
                   sideTitles: SideTitles(
                     showTitles: true,
-                    reservedSize: 44,
-                    getTitlesWidget: (value, meta) => Text(
-                      '₹${value.toStringAsFixed(0)}',
-                      style: theme.textTheme.labelSmall,
+                    reservedSize: 48,
+                    getTitlesWidget: (value, meta) => Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        _formatAxisAmount(value),
+                        style: tabularAmountStyle(
+                          theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        textAlign: TextAlign.right,
+                      ),
                     ),
                   ),
                 ),
@@ -180,8 +206,9 @@ class _PeriodComparisonLineChart extends StatelessWidget {
                     reservedSize: 28,
                     getTitlesWidget: (value, meta) {
                       final idx = value.toInt();
-                      if (idx < 0 || idx >= points.length)
+                      if (idx < 0 || idx >= points.length) {
                         return const SizedBox.shrink();
+                      }
                       final shouldShow =
                           idx == 0 ||
                           idx == points.length - 1 ||
@@ -191,7 +218,9 @@ class _PeriodComparisonLineChart extends StatelessWidget {
                         meta: meta,
                         child: Text(
                           _shortLabel(points[idx].periodStart),
-                          style: theme.textTheme.labelSmall,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       );
                     },
@@ -206,25 +235,25 @@ class _PeriodComparisonLineChart extends StatelessWidget {
                   maxContentWidth: 280,
                   tooltipBorderRadius: BorderRadius.circular(12),
                   tooltipPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
+                    horizontal: 14,
                     vertical: 10,
                   ),
                   tooltipMargin: 12,
                   getTooltipColor: (_) => const Color(0xFF111827),
                   getTooltipItems: (spots) {
                     final valueStyle =
-                        theme.textTheme.bodyMedium?.copyWith(
+                        theme.textTheme.bodySmall?.copyWith(
                           color: Colors.white,
                           fontWeight: FontWeight.w600,
                           fontFamily: 'monospace',
-                          height: 1.35,
+                          height: 1.4,
                         ) ??
                         const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
                           fontFamily: 'monospace',
-                          height: 1.35,
+                          height: 1.4,
                         );
 
                     final valuesByIndex = <int, double>{
@@ -283,9 +312,9 @@ class _PeriodComparisonLineChart extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 12),
         Wrap(
-          spacing: 12,
+          spacing: 8,
           runSpacing: 8,
           children: [
             _legend(theme, spendingColor, 'Spending'),
@@ -298,17 +327,27 @@ class _PeriodComparisonLineChart extends StatelessWidget {
   }
 
   Widget _legend(ThemeData theme, Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.65),
         ),
-        const SizedBox(width: 6),
-        Text(label, style: theme.textTheme.labelMedium),
-      ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(label, style: theme.textTheme.labelSmall),
+        ],
+      ),
     );
   }
 }
@@ -811,29 +850,43 @@ class _ReportingPageState extends State<ReportingPage>
       (s, v) => s + v,
     );
     final theme = Theme.of(context);
+    final fin = context.financeColors;
 
-    final warnings = <String>[
+    final alerts = <OverviewAlert>[
       if (zeroBasedSummary.isUnderAllocated)
-        '₹${zeroBasedSummary.unallocated.toStringAsFixed(2)} is still unallocated for this period.',
+        OverviewAlert(
+          message:
+              '₹${zeroBasedSummary.unallocated.toStringAsFixed(2)} is still unallocated for this period.',
+          severity: OverviewAlertSeverity.warning,
+        ),
       if (zeroBasedSummary.isOverAllocated)
-        'Budget exceeds income by ₹${zeroBasedSummary.unallocated.abs().toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              'Budget exceeds income by ₹${zeroBasedSummary.unallocated.abs().toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.error,
+        ),
       if (overageItems.isNotEmpty)
-        '${overageItems.length} category overage(s), total ₹${overageTotal.toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              '${overageItems.length} category overage(s), total ₹${overageTotal.toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.error,
+        ),
       if (fundShortfalls.isNotEmpty)
-        '${fundShortfalls.length} savings goal shortfall(s), total ₹${fundShortfallTotal.toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              '${fundShortfalls.length} savings goal shortfall(s), total ₹${fundShortfallTotal.toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.warning,
+        ),
     ];
-    final unallocatedColor = zeroBasedSummary.isBalanced
-        ? theme.colorScheme.tertiary
-        : zeroBasedSummary.isUnderAllocated
-        ? theme.colorScheme.secondary
-        : theme.colorScheme.error;
     final comparisonHistory = _periodComparisonHistory(
       selectedStart: ps,
       maxPeriods: 10,
     );
-    final plannedAmount = zeroBasedSummary.plannedTotal;
-    final unplannedAmount = zeroBasedSummary.unallocated;
-    final remainingAmount = overviewMetrics.remaining;
+    final allowedPeriods = _allowedPeriods();
+    final currentPeriodIdx = allowedPeriods.indexWhere((d) => _sameDay(d, ps));
+    final canGoPrev =
+        currentPeriodIdx != -1 && currentPeriodIdx < allowedPeriods.length - 1;
+    final canGoNext = currentPeriodIdx > 0;
 
     return Scaffold(
       appBar: AppBar(
@@ -961,456 +1014,427 @@ class _ReportingPageState extends State<ReportingPage>
           ),
         ],
       ),
-      body: Padding(
-        padding: kCompactPagePadding,
-        child: Scrollbar(
+      body: Scrollbar(
+        controller: _reportScroll,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
           controller: _reportScroll,
-          thumbVisibility: true,
-          child: SingleChildScrollView(
-            controller: _reportScroll,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Period header and actions (responsive, avoids horizontal overflow)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        IconButton(
-                          tooltip: 'Previous period',
-                          icon: const Icon(Icons.chevron_left),
-                          onPressed: _goToPreviousPeriod,
-                        ),
-                        Expanded(
-                          child: Text(
-                            _formatPeriodRange(ps),
-                            style: theme.textTheme.titleMedium,
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Next period',
-                          icon: const Icon(Icons.chevron_right),
-                          onPressed: _goToNextPeriod,
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          onPressed: _showJumpToPeriod,
-                          icon: const Icon(Icons.calendar_today),
-                          label: const Text('Jump'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-                const SizedBox(height: kCompactSectionGap),
-
-                // Overview dashboard (mirrors Budget screen style)
-                Card(
-                  elevation: 2,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
+          padding: kCompactPagePadding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Sleek Period Switcher Pill
+              CompactItemCard(
+                margin: const EdgeInsets.only(bottom: 14),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 6,
                   ),
-                  child: Container(
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      gradient: LinearGradient(
-                        colors: [
-                          theme.colorScheme.primaryContainer.withValues(
-                            alpha: 0.7,
-                          ),
-                          theme.colorScheme.surface,
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+                  child: Row(
+                    children: [
+                      IconButton(
+                        tooltip: 'Previous period',
+                        icon: const Icon(Icons.chevron_left_rounded),
+                        onPressed: canGoPrev ? _goToPreviousPeriod : null,
                       ),
-                    ),
-                    padding: const EdgeInsets.all(12.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      Expanded(
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: _showJumpToPeriod,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Text(
-                                  'Overview',
-                                  style: compactSectionTitleStyle(context),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        _formatPeriodRange(ps),
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                        textAlign: TextAlign.center,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 18,
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ],
                                 ),
                                 const SizedBox(height: 4),
-                                Text(
-                                  'Income: ₹${periodIncome.toStringAsFixed(2)}',
-                                  style: theme.textTheme.bodySmall,
+                                StatusPill(
+                                  label: isClosed
+                                      ? 'Closed period'
+                                      : 'Active period',
+                                  color: isClosed
+                                      ? theme.colorScheme.onSurfaceVariant
+                                      : theme.colorScheme.primary,
+                                  backgroundColor: isClosed
+                                      ? theme.colorScheme.surfaceContainerHigh
+                                      : theme.colorScheme.primary.withValues(
+                                          alpha: 0.12,
+                                        ),
                                 ),
                               ],
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: overviewMetrics.isOverBudget
-                                    ? theme.colorScheme.error
-                                    : theme.colorScheme.primary,
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Text(
-                                overviewMetrics.isOverBudget
-                                    ? 'Over Budget'
-                                    : 'On Track',
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  color: theme.colorScheme.onPrimary,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: _OverviewStat(
-                                title: 'Planned',
-                                amount: plannedAmount,
-                                color: theme.colorScheme.primary,
-                              ),
-                            ),
-                            Expanded(
-                              child: _OverviewStat(
-                                title: 'Unallocated',
-                                amount: unplannedAmount,
-                                color: unallocatedColor,
-                              ),
-                            ),
-                            Expanded(
-                              child: _OverviewStat(
-                                title: 'Spent',
-                                amount: overviewMetrics.spent,
-                                color: theme.colorScheme.error,
-                              ),
-                            ),
-                            Expanded(
-                              child: _OverviewStat(
-                                title: 'Remaining',
-                                amount: remainingAmount,
-                                color: theme.colorScheme.tertiary,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (warnings.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          ...warnings.map(
-                            (warning) => Padding(
-                              padding: const EdgeInsets.only(bottom: 6),
-                              child: CompactStateBanner(
-                                message: warning,
-                                icon: Icons.warning_amber_rounded,
-                                color: theme.colorScheme.error,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: LinearProgressIndicator(
-                            value: overviewMetrics.progress,
-                            minHeight: 10,
-                            backgroundColor:
-                                theme.colorScheme.surfaceContainerHighest,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              overviewMetrics.isOverBudget
-                                  ? theme.colorScheme.error
-                                  : theme.colorScheme.primary,
-                            ),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                      IconButton(
+                        tooltip: 'Next period',
+                        icon: const Icon(Icons.chevron_right_rounded),
+                        onPressed: canGoNext ? _goToNextPeriod : null,
+                      ),
+                    ],
                   ),
                 ),
+              ),
 
-                const SizedBox(height: kCompactSectionGap),
+              // Shared Overview Hero Dashboard
+              OverviewHeroCard(
+                title: isClosed ? 'Period Summary' : 'Current Period',
+                income: periodIncome,
+                planned: zeroBasedSummary.plannedTotal,
+                unallocated: zeroBasedSummary.unallocated,
+                spent: overviewMetrics.spent,
+                remaining: overviewMetrics.remaining,
+                progress: overviewMetrics.progress,
+                isOverBudget: overviewMetrics.isOverBudget,
+                isBalanced: zeroBasedSummary.isBalanced,
+                isUnderAllocated: zeroBasedSummary.isUnderAllocated,
+                alerts: alerts,
+              ),
 
-                // Spending by Category
-                if (spendingList.isEmpty)
-                  const CompactEmptyState(
+              const SizedBox(height: kCompactSectionGap),
+
+              // Spending by Category
+              if (spendingList.isEmpty)
+                const CompactSectionCard(
+                  child: CompactEmptyState(
                     icon: Icons.pie_chart_outline_rounded,
                     title: 'No reportable categories',
                     message:
                         'Add a budget category to unlock spending insights.',
-                  )
-                else ...[
-                  const CompactSectionHeader(
-                    title: 'Spending by Category',
-                    subtitle: 'Track progress against each category limit',
                   ),
-                  const SizedBox(height: 6),
-                  ListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: spendingList.length,
-                    itemBuilder: (context, index) {
-                      final cat = spendingList[index];
-                      final remaining = cat.limit - cat.spent;
-                      return CompactItemCard(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 2,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      cat.name,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                          ),
+                )
+              else ...[
+                const CompactSectionHeader(
+                  title: 'Spending by Category',
+                  subtitle: 'Progress against each category limit',
+                ),
+                ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: spendingList.length,
+                  itemBuilder: (context, index) {
+                    final cat = spendingList[index];
+                    final remaining = cat.limit - cat.spent;
+                    final isOver = remaining < -0.005;
+                    final pct = cat.limit <= 0
+                        ? 0
+                        : ((cat.spent / cat.limit) * 100).round();
+                    return CompactItemCard(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    cat.name,
+                                    style: theme.textTheme.titleMedium
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '₹${cat.spent.toStringAsFixed(0)} / ₹${cat.limit.toStringAsFixed(0)}',
+                                  style: tabularAmountStyle(
+                                    compactMutedStyle(context),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                StatusPill(
+                                  label: '$pct%',
+                                  color: isOver
+                                      ? fin.negative
+                                      : theme.colorScheme.primary,
+                                  backgroundColor: isOver
+                                      ? fin.negativeContainer
+                                      : theme.colorScheme.primary.withValues(
+                                          alpha: 0.1,
+                                        ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            ThermometerBar(
+                              value: cat.spent,
+                              max: cat.limit <= 0 ? 1 : cat.limit,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Spent: ₹${cat.spent.toStringAsFixed(2)}',
+                                  style: tabularAmountStyle(
+                                    compactMutedStyle(context),
+                                  ),
+                                ),
+                                Text(
+                                  isOver
+                                      ? 'Over by ₹${remaining.abs().toStringAsFixed(2)}'
+                                      : 'Remaining: ₹${remaining.toStringAsFixed(2)}',
+                                  style: tabularAmountStyle(
+                                    theme.textTheme.bodySmall?.copyWith(
+                                      color: isOver
+                                          ? fin.negative
+                                          : fin.positive,
+                                      fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  Text(
-                                    '₹${cat.spent.toStringAsFixed(0)} / ₹${cat.limit.toStringAsFixed(0)}',
-                                    style: compactMutedStyle(context),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              ThermometerBar(
-                                value: cat.spent,
-                                max: cat.limit <= 0 ? 1 : cat.limit,
-                                color: theme.colorScheme.primary,
-                              ),
-                              const SizedBox(height: 6),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'Spent: ₹${cat.spent.toStringAsFixed(2)}',
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                  Text(
-                                    'Remaining: ₹${remaining.toStringAsFixed(2)}',
-                                    style: TextStyle(
-                                      color: remaining < 0
-                                          ? theme.colorScheme.error
-                                          : theme.colorScheme.tertiary,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: kCompactSectionGap),
+              ],
 
-                // Savings contributions
-                if (sinkingFunds.isNotEmpty) ...[
-                  const CompactSectionHeader(
-                    title: 'Savings Contributions',
-                    subtitle: 'Monthly contribution progress per fund',
-                  ),
-                  const SizedBox(height: 6),
-                  ListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: sinkingFunds.length,
-                    itemBuilder: (context, index) {
-                      final fund = sinkingFunds[index];
-                      final contributed = _contributedThisMonthFor(fund);
-                      final rawDelta = contributed - fund.monthlyContribution;
-                      final delta = rawDelta.abs() < 0.005 ? 0.0 : rawDelta;
-                      final progress = fund.targetAmount <= 0
-                          ? 0.0
-                          : (fund.balance / fund.targetAmount).clamp(0.0, 1.0);
-                      return CompactItemCard(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 2,
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      fund.name,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
+              // Savings contributions
+              if (sinkingFunds.isNotEmpty) ...[
+                const CompactSectionHeader(
+                  title: 'Savings Contributions',
+                  subtitle: 'Monthly contribution progress per fund',
+                ),
+                ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: sinkingFunds.length,
+                  itemBuilder: (context, index) {
+                    final fund = sinkingFunds[index];
+                    final contributed = _contributedThisMonthFor(fund);
+                    final rawDelta = contributed - fund.monthlyContribution;
+                    final delta = rawDelta.abs() < 0.005 ? 0.0 : rawDelta;
+                    final progress = fund.targetAmount <= 0
+                        ? 0.0
+                        : (fund.balance / fund.targetAmount).clamp(0.0, 1.0);
+                    final deltaPrefix = delta > 0 ? '+' : '';
+                    return CompactItemCard(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                CategoryIconBadge(
+                                  icon: Icons.savings_outlined,
+                                  color: fin.savings,
+                                  backgroundColor: fin.savingsContainer,
+                                  size: 36,
+                                  iconSize: 18,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        'Δ vs Plan',
-                                        style: compactMutedStyle(context),
+                                        fund.name,
+                                        style: theme.textTheme.titleMedium
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                       Text(
-                                        '₹${delta.toStringAsFixed(2)}',
-                                        style: TextStyle(
-                                          color: delta >= 0
-                                              ? theme.colorScheme.tertiary
-                                              : theme.colorScheme.error,
-                                          fontWeight: FontWeight.bold,
+                                        'Plan ₹${fund.monthlyContribution.toStringAsFixed(2)} • Paid ₹${contributed.toStringAsFixed(2)}',
+                                        style: tabularAmountStyle(
+                                          compactMutedStyle(context),
                                         ),
                                       ),
                                     ],
                                   ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Monthly: ₹${fund.monthlyContribution.toStringAsFixed(2)} | Contributed: ₹${contributed.toStringAsFixed(2)}',
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Progress: ₹${fund.balance.toStringAsFixed(2)} / ₹${fund.targetAmount.toStringAsFixed(2)}',
-                                style: compactMutedStyle(context),
-                              ),
-                              const SizedBox(height: 6),
-                              LinearProgressIndicator(value: progress),
-                              const SizedBox(height: 6),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
-
-                // Debt payments
-                Builder(
-                  builder: (_) {
-                    final periodLiabilities = _liabilitiesForPeriod();
-                    if (periodLiabilities.isEmpty)
-                      return const SizedBox.shrink();
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const CompactSectionHeader(
-                          title: 'Debt Payments',
-                          subtitle: 'Minimum plan vs actual payments',
-                        ),
-                        ListView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: periodLiabilities.length,
-                          itemBuilder: (context, index) {
-                            final liab = periodLiabilities[index];
-                            final paid = _paidThisMonthFor(liab);
-                            final delta = paid - liab.planned;
-                            return CompactItemCard(
-                              child: ListTile(
-                                title: Text(
-                                  liab.name,
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w700,
+                                ),
+                                StatusPill(
+                                  label:
+                                      '$deltaPrefix₹${delta.toStringAsFixed(2)}',
+                                  color: delta >= 0
+                                      ? fin.positive
+                                      : fin.negative,
+                                  backgroundColor: delta >= 0
+                                      ? fin.positiveContainer
+                                      : fin.negativeContainer,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            AppProgressBar(
+                              value: progress,
+                              height: 8,
+                              color: fin.savings,
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Saved ₹${fund.balance.toStringAsFixed(2)}',
+                                  style: tabularAmountStyle(
+                                    compactMutedStyle(context),
                                   ),
                                 ),
-                                subtitle: Text(
-                                  'Min: ₹${liab.planned.toStringAsFixed(2)} | Paid: ₹${paid.toStringAsFixed(2)}',
-                                  style: theme.textTheme.bodyMedium,
+                                Text(
+                                  'Goal ₹${fund.targetAmount.toStringAsFixed(2)}',
+                                  style: tabularAmountStyle(
+                                    compactMutedStyle(context),
+                                  ),
                                 ),
-                                trailing: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text(
-                                      'Δ vs Plan',
-                                      style: compactMutedStyle(context),
-                                    ),
-                                    Text(
-                                      '₹${delta.toStringAsFixed(2)}',
-                                      style: TextStyle(
-                                        color: delta >= 0
-                                            ? theme.colorScheme.tertiary
-                                            : theme.colorScheme.error,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
+                              ],
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     );
                   },
                 ),
-
                 const SizedBox(height: kCompactSectionGap),
-
-                // Budget allocation
-                Text(
-                  'Budget Allocation',
-                  style: compactSectionTitleStyle(context),
-                ),
-                CompactItemCard(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 2,
-                    ),
-                    child: BudgetAllocationChart(
-                      breakdown: breakdownList,
-                      unallocatedAmount: unallocated > 0 ? unallocated : 0.0,
-                      onSliceTap: (data) => _showCategoryDetails(context, data),
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: kCompactSectionGap),
-
-                // Period comparison
-                Text(
-                  'Period Comparison',
-                  style: compactSectionTitleStyle(context),
-                ),
-                const SizedBox(height: 6),
-                CompactItemCard(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (comparisonHistory.length < 2)
-                          const Text(
-                            'Close more periods to unlock historical line trends.',
-                          )
-                        else
-                          _PeriodComparisonLineChart(points: comparisonHistory),
-                      ],
-                    ),
-                  ),
-                ),
               ],
-            ),
+
+              // Debt payments
+              Builder(
+                builder: (_) {
+                  final periodLiabilities = _liabilitiesForPeriod();
+                  if (periodLiabilities.isEmpty) {
+                    return const SizedBox.shrink();
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const CompactSectionHeader(
+                        title: 'Debt Payments',
+                        subtitle: 'Minimum plan vs actual payments',
+                      ),
+                      ListView.builder(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: periodLiabilities.length,
+                        itemBuilder: (context, index) {
+                          final liab = periodLiabilities[index];
+                          final paid = _paidThisMonthFor(liab);
+                          final rawDelta = paid - liab.planned;
+                          final delta = rawDelta.abs() < 0.005 ? 0.0 : rawDelta;
+                          final deltaPrefix = delta > 0 ? '+' : '';
+                          return CompactItemCard(
+                            child: Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Row(
+                                children: [
+                                  CategoryIconBadge(
+                                    icon: Icons.credit_card_outlined,
+                                    color: fin.debt,
+                                    backgroundColor: fin.debtContainer,
+                                    size: 36,
+                                    iconSize: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          liab.name,
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          'Min ₹${liab.planned.toStringAsFixed(2)} • Paid ₹${paid.toStringAsFixed(2)}',
+                                          style: tabularAmountStyle(
+                                            compactMutedStyle(context),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  StatusPill(
+                                    label:
+                                        '$deltaPrefix₹${delta.toStringAsFixed(2)}',
+                                    color: delta >= 0
+                                        ? fin.positive
+                                        : fin.negative,
+                                    backgroundColor: delta >= 0
+                                        ? fin.positiveContainer
+                                        : fin.negativeContainer,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: kCompactSectionGap),
+                    ],
+                  );
+                },
+              ),
+
+              // Budget allocation
+              const CompactSectionHeader(
+                title: 'Budget Allocation',
+                subtitle: 'Tap any slice to inspect details',
+              ),
+              CompactSectionCard(
+                child: BudgetAllocationChart(
+                  breakdown: breakdownList,
+                  unallocatedAmount: unallocated > 0 ? unallocated : 0.0,
+                  onSliceTap: (data) => _showCategoryDetails(context, data),
+                ),
+              ),
+
+              // Period comparison
+              const CompactSectionHeader(
+                title: 'Period Comparison',
+                subtitle: 'Trends across closed and active periods',
+              ),
+              CompactSectionCard(
+                child: comparisonHistory.length < 2
+                    ? const CompactEmptyState(
+                        icon: Icons.show_chart_rounded,
+                        title: 'Trends unlock after closing periods',
+                        message:
+                            'Close your current period from the menu to compare spending, debt, and savings over time.',
+                      )
+                    : _PeriodComparisonLineChart(points: comparisonHistory),
+              ),
+            ],
           ),
         ),
       ),
@@ -2057,11 +2081,12 @@ class _ReportingPageState extends State<ReportingPage>
         return;
       }
 
-      // Reload data to reflect the reopened period
-      await _loadData();
-
       // Set this period as the active period
       await RMinderDatabase.instance.setActivePeriodStart(periodStart);
+
+      // Reload data and refresh global app state so active period & debt status update immediately
+      await _appState.refresh();
+      await _loadData();
 
       if (!mounted) return;
       setState(() {

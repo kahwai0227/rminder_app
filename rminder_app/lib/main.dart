@@ -18,6 +18,7 @@ import 'services/period_service.dart';
 import 'services/navigation_service.dart';
 import 'services/notification_service.dart';
 import 'services/alerts_service.dart';
+import 'theme/app_theme.dart';
 // Removed flutter_svg import as the AppBar logo is no longer used
 
 @pragma('vm:entry-point')
@@ -278,136 +279,14 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF0F766E));
-
     return MultiProvider(
       providers: [ChangeNotifierProvider(create: (_) => AppState())],
       child: MaterialApp(
         title: 'RMinder',
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: scheme,
-          scaffoldBackgroundColor: const Color(0xFFF4F7F9),
-          visualDensity: VisualDensity.standard,
-          materialTapTargetSize: MaterialTapTargetSize.padded,
-          splashFactory: InkRipple.splashFactory,
-          textTheme: const TextTheme(
-            titleLarge: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-            titleMedium: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-            bodyMedium: TextStyle(fontSize: 14),
-            bodySmall: TextStyle(fontSize: 12),
-            labelLarge: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-          appBarTheme: AppBarTheme(
-            backgroundColor: scheme.surface,
-            foregroundColor: scheme.onSurface,
-            scrolledUnderElevation: 0,
-            toolbarHeight: 52,
-            titleSpacing: 12,
-            centerTitle: false,
-            titleTextStyle: TextStyle(
-              color: scheme.onSurface,
-              fontSize: 18,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          cardTheme: CardThemeData(
-            elevation: 1.25,
-            margin: const EdgeInsets.symmetric(vertical: 6),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-            surfaceTintColor: Colors.transparent,
-            clipBehavior: Clip.antiAlias,
-          ),
-          listTileTheme: const ListTileThemeData(
-            dense: false,
-            visualDensity: VisualDensity.standard,
-            contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-          ),
-          inputDecorationTheme: InputDecorationTheme(
-            isDense: false,
-            filled: true,
-            fillColor: Colors.white,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 12,
-            ),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(
-                color: scheme.outline.withValues(alpha: 0.4),
-              ),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: scheme.primary, width: 1.5),
-            ),
-          ),
-          elevatedButtonTheme: ElevatedButtonThemeData(
-            style: ElevatedButton.styleFrom(
-              visualDensity: VisualDensity.standard,
-              minimumSize: const Size(48, 42),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-          outlinedButtonTheme: OutlinedButtonThemeData(
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.standard,
-              minimumSize: const Size(48, 42),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          ),
-          textButtonTheme: TextButtonThemeData(
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.standard,
-              minimumSize: const Size(40, 40),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            ),
-          ),
-          dividerTheme: DividerThemeData(
-            thickness: 0.8,
-            color: scheme.outlineVariant,
-            space: 16,
-          ),
-          snackBarTheme: SnackBarThemeData(
-            behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-            showCloseIcon: true,
-          ),
-          chipTheme: ChipThemeData(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-            side: BorderSide(color: scheme.outline.withValues(alpha: 0.35)),
-            labelStyle: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          progressIndicatorTheme: ProgressIndicatorThemeData(
-            borderRadius: BorderRadius.circular(999),
-          ),
-          bottomNavigationBarTheme: BottomNavigationBarThemeData(
-            type: BottomNavigationBarType.fixed,
-            selectedItemColor: scheme.primary,
-            unselectedItemColor: scheme.onSurfaceVariant,
-            selectedIconTheme: IconThemeData(color: scheme.primary),
-            unselectedIconTheme: IconThemeData(color: scheme.onSurfaceVariant),
-            selectedLabelStyle: const TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: 12,
-            ),
-            unselectedLabelStyle: const TextStyle(fontSize: 12),
-            elevation: 8,
-          ),
-        ),
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        darkTheme: AppTheme.dark(),
+        themeMode: ThemeMode.system,
         navigatorKey: NavigationService.instance.navigatorKey,
         home: const MainScreen(),
       ),
@@ -471,37 +350,52 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return TabSwitcher(
       switchTo: (i) =>
           setState(() => _selectedIndex = i.clamp(0, _pages.length - 1)),
       child: Scaffold(
-        body: SafeArea(child: _pages[_selectedIndex]),
-        bottomNavigationBar: BottomNavigationBar(
-          currentIndex: _selectedIndex,
-          onTap: (i) => setState(() => _selectedIndex = i),
-          iconSize: 20,
-          items: const [
-            BottomNavigationBarItem(
-              icon: Icon(Icons.account_balance_wallet),
-              label: 'Budget',
+        body: _pages[_selectedIndex],
+        bottomNavigationBar: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              top: BorderSide(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.7),
+              ),
             ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.list),
-              label: 'Transactions',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.attach_money),
-              label: 'Savings',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.savings),
-              label: 'Liabilities',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.pie_chart),
-              label: 'Report',
-            ),
-          ],
+          ),
+          child: NavigationBar(
+            selectedIndex: _selectedIndex,
+            onDestinationSelected: (i) => setState(() => _selectedIndex = i),
+            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.account_balance_wallet_outlined),
+                selectedIcon: Icon(Icons.account_balance_wallet),
+                label: 'Budget',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.receipt_long_outlined),
+                selectedIcon: Icon(Icons.receipt_long),
+                label: 'Transactions',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.savings_outlined),
+                selectedIcon: Icon(Icons.savings),
+                label: 'Savings',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.credit_card_outlined),
+                selectedIcon: Icon(Icons.credit_card),
+                label: 'Liabilities',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.pie_chart_outline_rounded),
+                selectedIcon: Icon(Icons.pie_chart_rounded),
+                label: 'Report',
+              ),
+            ],
+          ),
         ),
       ),
     );

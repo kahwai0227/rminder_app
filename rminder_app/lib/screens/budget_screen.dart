@@ -7,7 +7,10 @@ import '../utils/logger.dart';
 import '../utils/mutation_guard.dart';
 import '../services/overview_input_selector_service.dart';
 import '../services/overview_metrics_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/charts.dart';
 import '../widgets/compact_cards.dart';
+import '../widgets/overview_hero_card.dart';
 import '../main.dart' show TabSwitcher; // reuse the inherited widget
 import '../utils/currency_input_formatter.dart';
 import '../main.dart' show buildGlobalAppBarActions;
@@ -80,24 +83,18 @@ class _BudgetPageState extends State<BudgetPage> {
 
   double _extraDebtPaymentsForActivePeriod(AppState state) {
     if (state.activePeriodStart == null) return 0.0;
-    final ps = DateTime(
-      state.activePeriodStart!.year,
-      state.activePeriodStart!.month,
-      state.activePeriodStart!.day,
+    final paidByLiability = AppState.computePaidByLiabilityForPeriod(
+      liabilities: state.liabilities,
+      transactions: state.transactions,
+      periodStart: state.activePeriodStart!,
+      periodEndExclusive: _activePeriodEndExclusive(),
     );
-    final pe = _activePeriodEndExclusive();
-
-    final paidByCategory = <int, double>{};
-    for (final t in state.transactions) {
-      if (!t.date.isBefore(ps) && t.date.isBefore(pe)) {
-        paidByCategory[t.categoryId] =
-            (paidByCategory[t.categoryId] ?? 0.0) + t.amount;
-      }
-    }
 
     double extraDebt = 0.0;
     for (final liab in state.liabilities.where((l) => !l.isArchived)) {
-      final paid = paidByCategory[liab.budgetCategoryId] ?? 0.0;
+      final liabId = liab.id;
+      if (liabId == null) continue;
+      final paid = paidByLiability[liabId] ?? 0.0;
       final over = paid - liab.planned;
       if (over > 0) {
         extraDebt += over;
@@ -169,7 +166,10 @@ class _BudgetPageState extends State<BudgetPage> {
             ),
             TextField(
               controller: amountController,
-              decoration: const InputDecoration(labelText: 'Amount'),
+              decoration: const InputDecoration(
+                labelText: 'Amount',
+                prefixText: '₹ ',
+              ),
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: false,
                 signed: false,
@@ -240,7 +240,10 @@ class _BudgetPageState extends State<BudgetPage> {
           children: [
             TextField(
               controller: controller,
-              decoration: const InputDecoration(labelText: 'Amount'),
+              decoration: const InputDecoration(
+                labelText: 'Amount',
+                prefixText: '₹ ',
+              ),
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: false,
                 signed: false,
@@ -396,7 +399,10 @@ class _BudgetPageState extends State<BudgetPage> {
             ),
             TextField(
               controller: amountController,
-              decoration: const InputDecoration(labelText: 'Amount'),
+              decoration: const InputDecoration(
+                labelText: 'Amount',
+                prefixText: '₹ ',
+              ),
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: false,
                 signed: false,
@@ -612,21 +618,35 @@ class _BudgetPageState extends State<BudgetPage> {
                         ),
                     ],
                     const SizedBox(height: 16),
-                    Text(
-                      'Monthly Limit',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Monthly Limit',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          'Avail: ₹${maxValue.toStringAsFixed(2)}',
+                          style: tabularAmountStyle(compactMutedStyle(context)),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 8),
                     SliderTheme(
                       data: SliderTheme.of(context).copyWith(
-                        trackHeight: 8,
-                        activeTrackColor: Colors.deepPurple[700],
-                        inactiveTrackColor: Colors.deepPurple[200],
-                        thumbColor: Colors.deepPurple[900],
-                        overlayColor: Colors.deepPurple.withValues(alpha: 0.2),
-                        valueIndicatorColor: Colors.deepPurple[700],
+                        trackHeight: 6,
+                        activeTrackColor: Theme.of(context).colorScheme.primary,
+                        inactiveTrackColor: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHighest,
+                        thumbColor: Theme.of(context).colorScheme.primary,
+                        overlayColor: Theme.of(
+                          context,
+                        ).colorScheme.primary.withValues(alpha: 0.16),
+                        valueIndicatorColor: Theme.of(
+                          context,
+                        ).colorScheme.primary,
                       ),
                       child: Slider(
                         value: sliderValue,
@@ -643,30 +663,25 @@ class _BudgetPageState extends State<BudgetPage> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: SizedBox(
-                        width: 140,
-                        child: TextField(
-                          controller: limitController,
-                          decoration: const InputDecoration(
-                            labelText: 'Amount',
-                          ),
-                          keyboardType: const TextInputType.numberWithOptions(
-                            decimal: false,
-                            signed: false,
-                          ),
-                          inputFormatters: [CurrencyInputFormatter()],
-                          onChanged: (val) {
-                            final parsed = double.tryParse(val) ?? 0;
-                            setState(
-                              () => sliderValue = parsed
-                                  .clamp(0.0, maxValue)
-                                  .toDouble(),
-                            );
-                          },
-                        ),
+                    TextField(
+                      controller: limitController,
+                      decoration: const InputDecoration(
+                        labelText: 'Amount',
+                        prefixText: '₹ ',
                       ),
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: false,
+                        signed: false,
+                      ),
+                      inputFormatters: [CurrencyInputFormatter()],
+                      onChanged: (val) {
+                        final parsed = double.tryParse(val) ?? 0;
+                        setState(
+                          () => sliderValue = parsed
+                              .clamp(0.0, maxValue)
+                              .toDouble(),
+                        );
+                      },
                     ),
                   ],
                 );
@@ -876,23 +891,39 @@ class _BudgetPageState extends State<BudgetPage> {
                           ),
                         ),
                       const SizedBox(height: 16),
-                      Text(
-                        'Monthly Limit',
-                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            'Monthly Limit',
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          Text(
+                            'Max: ₹${maxValue.toStringAsFixed(2)}',
+                            style: tabularAmountStyle(
+                              compactMutedStyle(context),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       SliderTheme(
                         data: SliderTheme.of(context).copyWith(
-                          trackHeight: 8,
-                          activeTrackColor: Colors.deepPurple[700],
-                          inactiveTrackColor: Colors.deepPurple[200],
-                          thumbColor: Colors.deepPurple[900],
-                          overlayColor: Colors.deepPurple.withValues(
-                            alpha: 0.2,
-                          ),
-                          valueIndicatorColor: Colors.deepPurple[700],
+                          trackHeight: 6,
+                          activeTrackColor: Theme.of(
+                            context,
+                          ).colorScheme.primary,
+                          inactiveTrackColor: Theme.of(
+                            context,
+                          ).colorScheme.surfaceContainerHighest,
+                          thumbColor: Theme.of(context).colorScheme.primary,
+                          overlayColor: Theme.of(
+                            context,
+                          ).colorScheme.primary.withValues(alpha: 0.16),
+                          valueIndicatorColor: Theme.of(
+                            context,
+                          ).colorScheme.primary,
                         ),
                         child: Slider(
                           value: sliderValue,
@@ -909,30 +940,25 @@ class _BudgetPageState extends State<BudgetPage> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: SizedBox(
-                          width: 140,
-                          child: TextField(
-                            controller: limitController,
-                            decoration: const InputDecoration(
-                              labelText: 'Amount',
-                            ),
-                            keyboardType: const TextInputType.numberWithOptions(
-                              decimal: false,
-                              signed: false,
-                            ),
-                            inputFormatters: [CurrencyInputFormatter()],
-                            onChanged: (val) {
-                              final parsed = double.tryParse(val) ?? 0;
-                              setState(
-                                () => sliderValue = parsed
-                                    .clamp(0.0, maxValue)
-                                    .toDouble(),
-                              );
-                            },
-                          ),
+                      TextField(
+                        controller: limitController,
+                        decoration: const InputDecoration(
+                          labelText: 'Amount',
+                          prefixText: '₹ ',
                         ),
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: false,
+                          signed: false,
+                        ),
+                        inputFormatters: [CurrencyInputFormatter()],
+                        onChanged: (val) {
+                          final parsed = double.tryParse(val) ?? 0;
+                          setState(
+                            () => sliderValue = parsed
+                                .clamp(0.0, maxValue)
+                                .toDouble(),
+                          );
+                        },
                       ),
                     ],
                   );
@@ -1048,434 +1074,547 @@ class _BudgetPageState extends State<BudgetPage> {
           final sinkingFunds = appState.sinkingFunds;
           final liabilities = appState.liabilities;
           final theme = Theme.of(context);
+          final fin = context.financeColors;
 
-          return Column(
-            children: [
-              _buildSummaryDashboard(context, totalInc, categories, appState),
-              Expanded(
-                child: Padding(
-                  padding: kCompactPagePadding,
-                  child: Scrollbar(
-                    controller: _budgetScroll,
-                    thumbVisibility: true,
-                    child: SingleChildScrollView(
-                      controller: _budgetScroll,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          CompactSectionCard(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+          final selection = selectActiveOverviewSelection(
+            categories: categories,
+            transactions: appState.transactions,
+            liabilities: liabilities,
+            sinkingFunds: sinkingFunds,
+            periodStart: appState.activePeriodStart,
+            periodEndExclusive: _activePeriodEndExclusive(),
+          );
+
+          final expenseCategories = categories
+              .where(
+                (c) =>
+                    !liabilities.any((l) => l.budgetCategoryId == c.id) &&
+                    !sinkingFunds.any((f) => f.budgetCategoryId == c.id),
+              )
+              .toList();
+
+          return Scrollbar(
+            controller: _budgetScroll,
+            thumbVisibility: true,
+            child: SingleChildScrollView(
+              controller: _budgetScroll,
+              padding: kCompactPagePadding,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildSummaryDashboard(
+                    context,
+                    totalInc,
+                    selection,
+                    appState,
+                  ),
+                  const SizedBox(height: kCompactSectionGap),
+                  // Income Section
+                  CompactSectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CompactSectionHeader(
+                          title: 'Income',
+                          subtitle: incomeSources.isEmpty && _carryIncome <= 0
+                              ? 'Add your income sources'
+                              : 'Total ₹${totalInc.toStringAsFixed(2)} this period',
+                          trailing: FilledButton.tonalIcon(
+                            icon: const Icon(Icons.add, size: 18),
+                            label: const Text('Add'),
+                            onPressed: _showAddIncomeSourceDialog,
+                          ),
+                        ),
+                        if (_carryIncome > 0)
+                          CompactSubItemTile(
+                            onTap: _showEditCarryIncomeDialog,
+                            child: Row(
                               children: [
-                                CompactSectionHeader(
-                                  title: 'Income',
-                                  subtitle: 'Manage recurring and carry income',
-                                  trailing: ElevatedButton.icon(
-                                    icon: const Icon(Icons.add),
-                                    label: const Text('Add'),
-                                    onPressed: _showAddIncomeSourceDialog,
-                                  ),
+                                CategoryIconBadge(
+                                  icon: Icons.forward_to_inbox_rounded,
+                                  color: fin.positive,
+                                  backgroundColor: fin.positiveContainer,
+                                  size: 38,
+                                  iconSize: 19,
                                 ),
-                                const SizedBox(height: 10),
-                                if (_carryIncome > 0)
-                                  CompactItemCard(
-                                    child: ListTile(
-                                      title: Text(
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
                                         'Carry-forward',
                                         style: theme.textTheme.titleMedium
                                             ?.copyWith(
                                               fontWeight: FontWeight.w700,
                                             ),
                                       ),
-                                      subtitle: Text(
-                                        'Amount: ₹${_carryIncome.toStringAsFixed(2)}',
-                                        style: theme.textTheme.bodyMedium,
+                                      Text(
+                                        'One-time period rollover',
+                                        style: compactMutedStyle(context),
                                       ),
-                                      trailing: Wrap(
-                                        spacing: 4,
-                                        children: [
-                                          IconButton(
-                                            icon: Icon(
-                                              Icons.edit,
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.primary,
-                                            ),
-                                            onPressed:
-                                                _showEditCarryIncomeDialog,
+                                    ],
+                                  ),
+                                ),
+                                Text(
+                                  '₹${_carryIncome.toStringAsFixed(2)}',
+                                  style: tabularAmountStyle(
+                                    theme.textTheme.titleMedium?.copyWith(
+                                      color: fin.positive,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                PopupMenuButton<String>(
+                                  iconSize: 20,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(),
+                                  onSelected: (value) {
+                                    if (value == 'edit') {
+                                      _showEditCarryIncomeDialog();
+                                    } else if (value == 'delete') {
+                                      _deleteCarryIncome();
+                                    }
+                                  },
+                                  itemBuilder: (_) => const [
+                                    PopupMenuItem(
+                                      value: 'edit',
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: Icon(Icons.edit_outlined),
+                                        title: Text('Edit'),
+                                      ),
+                                    ),
+                                    PopupMenuItem(
+                                      value: 'delete',
+                                      child: ListTile(
+                                        dense: true,
+                                        leading: Icon(Icons.delete_outline),
+                                        title: Text('Delete'),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (incomeSources.isEmpty)
+                          const CompactEmptyState(
+                            icon: Icons.payments_outlined,
+                            title: 'No income sources yet',
+                            message:
+                                'Add at least one source to start allocating your budget.',
+                          )
+                        else
+                          ...incomeSources.map(
+                            (src) => CompactSubItemTile(
+                              onTap: () => _showEditIncomeSourceDialog(src),
+                              child: Row(
+                                children: [
+                                  CategoryIconBadge(
+                                    icon: Icons.account_balance_wallet_outlined,
+                                    color: fin.positive,
+                                    backgroundColor: fin.positiveContainer,
+                                    size: 38,
+                                    iconSize: 19,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Text(
+                                      src.name,
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
                                           ),
-                                          IconButton(
-                                            icon: Icon(
-                                              Icons.delete_forever,
-                                              color: Theme.of(
-                                                context,
-                                              ).colorScheme.error,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '₹${src.amount.toStringAsFixed(2)}',
+                                    style: tabularAmountStyle(
+                                      theme.textTheme.titleMedium?.copyWith(
+                                        color: fin.positive,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  PopupMenuButton<String>(
+                                    iconSize: 20,
+                                    padding: EdgeInsets.zero,
+                                    onSelected: (value) {
+                                      if (value == 'edit') {
+                                        _showEditIncomeSourceDialog(src);
+                                      } else if (value == 'delete') {
+                                        _deleteIncomeSource(src.id!);
+                                      }
+                                    },
+                                    itemBuilder: (_) => const [
+                                      PopupMenuItem(
+                                        value: 'edit',
+                                        child: ListTile(
+                                          dense: true,
+                                          leading: Icon(Icons.edit_outlined),
+                                          title: Text('Edit'),
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: ListTile(
+                                          dense: true,
+                                          leading: Icon(Icons.delete_outline),
+                                          title: Text('Delete'),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Budget Plan Section
+                  CompactSectionCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        CompactSectionHeader(
+                          title: 'Budget Plan',
+                          subtitle: 'Expenses, liabilities & savings',
+                          trailing: Wrap(
+                            spacing: 6,
+                            children: [
+                              IconButton.outlined(
+                                tooltip: 'Copy last period template',
+                                icon: const Icon(Icons.copy_all, size: 19),
+                                onPressed: _applyPreviousPeriodTemplate,
+                              ),
+                              FilledButton.icon(
+                                icon: const Icon(Icons.add, size: 18),
+                                label: const Text('Add'),
+                                onPressed: () {
+                                  if (totalInc == 0) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Please add your income before adding a budget category.',
+                                        ),
+                                      ),
+                                    );
+                                  } else {
+                                    _showAddCategoryDialog();
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        _BudgetSubGroupHeader(
+                          icon: Icons.shopping_bag_outlined,
+                          label: 'Expenses',
+                          count: expenseCategories.length,
+                          color: fin.expense,
+                        ),
+                        const SizedBox(height: 8),
+                        if (expenseCategories.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              'No expense categories added yet.',
+                              style: compactMutedStyle(context),
+                            ),
+                          )
+                        else
+                          ...expenseCategories.map((category) {
+                            final spent =
+                                selection.spentByCategory[category.id ?? -1] ??
+                                0.0;
+                            final remaining = category.budgetLimit - spent;
+                            final isOver = remaining < -0.005;
+                            return CompactSubItemTile(
+                              key: ValueKey(category.id),
+                              onTap: () => _showEditCategoryDialog(category),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      CategoryIconBadge(
+                                        icon: Icons.shopping_bag_outlined,
+                                        color: fin.expense,
+                                        backgroundColor: fin.expenseContainer,
+                                        size: 36,
+                                        iconSize: 18,
+                                      ),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              category.name,
+                                              style: theme.textTheme.titleMedium
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
                                             ),
-                                            tooltip: 'Delete',
-                                            onPressed: _deleteCarryIncome,
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              'Limit: ₹${category.budgetLimit.toStringAsFixed(2)}',
+                                              style: tabularAmountStyle(
+                                                compactMutedStyle(context),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.end,
+                                        children: [
+                                          Text(
+                                            isOver
+                                                ? '-₹${remaining.abs().toStringAsFixed(2)}'
+                                                : '₹${remaining.toStringAsFixed(2)}',
+                                            style: tabularAmountStyle(
+                                              theme.textTheme.titleSmall
+                                                  ?.copyWith(
+                                                    color: isOver
+                                                        ? fin.negative
+                                                        : fin.positive,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                          ),
+                                          Text(
+                                            isOver ? 'over' : 'left',
+                                            style: theme.textTheme.labelSmall
+                                                ?.copyWith(
+                                                  color: theme
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
                                           ),
                                         ],
                                       ),
-                                    ),
-                                  ),
-                                incomeSources.isEmpty
-                                    ? const CompactEmptyState(
-                                        icon: Icons.payments_outlined,
-                                        title: 'No income sources yet',
-                                        message:
-                                            'Add at least one source to start allocating your budget.',
-                                      )
-                                    : Column(
-                                        children: incomeSources
-                                            .map(
-                                              (src) => CompactItemCard(
-                                                child: ListTile(
-                                                  title: Text(
-                                                    src.name,
-                                                    style: theme
-                                                        .textTheme
-                                                        .titleMedium
-                                                        ?.copyWith(
-                                                          fontWeight:
-                                                              FontWeight.w700,
-                                                        ),
-                                                  ),
-                                                  subtitle: Text(
-                                                    'Amount: ₹${src.amount.toStringAsFixed(2)}',
-                                                    style: theme
-                                                        .textTheme
-                                                        .bodyMedium,
-                                                  ),
-                                                  trailing: Wrap(
-                                                    spacing: 4,
-                                                    children: [
-                                                      IconButton(
-                                                        icon: Icon(
-                                                          Icons.edit,
-                                                          color: Theme.of(
-                                                            context,
-                                                          ).colorScheme.primary,
-                                                        ),
-                                                        onPressed: () =>
-                                                            _showEditIncomeSourceDialog(
-                                                              src,
-                                                            ),
-                                                      ),
-                                                      IconButton(
-                                                        icon: Icon(
-                                                          Icons.delete,
-                                                          color: Theme.of(
-                                                            context,
-                                                          ).colorScheme.error,
-                                                        ),
-                                                        onPressed: () =>
-                                                            _deleteIncomeSource(
-                                                              src.id!,
-                                                            ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            )
-                                            .toList(),
-                                      ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: kCompactSectionGap),
-                          CompactSectionCard(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                CompactSectionHeader(
-                                  title: 'Budget',
-                                  subtitle: 'Expenses, liabilities and savings',
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      OutlinedButton.icon(
-                                        icon: const Icon(Icons.copy_all),
-                                        label: const Text('Copy Last'),
-                                        onPressed: _applyPreviousPeriodTemplate,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      ElevatedButton.icon(
-                                        icon: const Icon(Icons.add),
-                                        label: const Text('Add'),
-                                        onPressed: () {
-                                          if (totalInc == 0) {
-                                            ScaffoldMessenger.of(
-                                              context,
-                                            ).showSnackBar(
-                                              const SnackBar(
-                                                content: Text(
-                                                  'Please add your income before adding a budget category.',
-                                                ),
-                                              ),
-                                            );
-                                          } else {
-                                            _showAddCategoryDialog();
+                                      PopupMenuButton<String>(
+                                        iconSize: 20,
+                                        padding: EdgeInsets.zero,
+                                        onSelected: (value) {
+                                          if (value == 'edit') {
+                                            _showEditCategoryDialog(category);
+                                          } else if (value == 'remove') {
+                                            _removeFromBudget(category);
                                           }
                                         },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.shopping_bag,
-                                        size: 18,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Expenses',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleMedium,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                ...categories
-                                    .where(
-                                      (c) =>
-                                          !liabilities.any(
-                                            (l) => l.budgetCategoryId == c.id,
-                                          ) &&
-                                          !sinkingFunds.any(
-                                            (f) => f.budgetCategoryId == c.id,
+                                        itemBuilder: (_) => const [
+                                          PopupMenuItem(
+                                            value: 'edit',
+                                            child: ListTile(
+                                              dense: true,
+                                              leading: Icon(
+                                                Icons.edit_outlined,
+                                              ),
+                                              title: Text('Edit limit'),
+                                            ),
                                           ),
-                                    )
-                                    .map(
-                                      (category) => CompactItemCard(
-                                        child: ListTile(
-                                          key: ValueKey(category.id),
-                                          title: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                category.name.length > 15
-                                                    ? '${category.name.substring(0, 15)}...'
-                                                    : category.name,
-                                                style: theme
-                                                    .textTheme
-                                                    .titleMedium
-                                                    ?.copyWith(
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                    ),
+                                          PopupMenuItem(
+                                            value: 'remove',
+                                            child: ListTile(
+                                              dense: true,
+                                              leading: Icon(
+                                                Icons.remove_circle_outline,
                                               ),
-                                              const SizedBox(height: 4),
-                                              Text(
-                                                'Limit: ₹${category.budgetLimit.toStringAsFixed(2)}',
-                                                style:
-                                                    theme.textTheme.bodyMedium,
-                                              ),
-                                            ],
+                                              title: Text('Remove from budget'),
+                                            ),
                                           ),
-                                          trailing: Wrap(
-                                            spacing: 4,
-                                            children: [
-                                              IconButton(
-                                                icon: Icon(
-                                                  Icons.edit,
-                                                  color: Theme.of(
-                                                    context,
-                                                  ).colorScheme.primary,
-                                                ),
-                                                onPressed: () =>
-                                                    _showEditCategoryDialog(
-                                                      category,
-                                                    ),
-                                              ),
-                                              IconButton(
-                                                icon: Icon(
-                                                  Icons.delete,
-                                                  color: Theme.of(
-                                                    context,
-                                                  ).colorScheme.error,
-                                                ),
-                                                onPressed: () =>
-                                                    _removeFromBudget(category),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                const SizedBox(height: 10),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.savings,
-                                        size: 18,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        'Liabilities',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleMedium,
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ),
-                                const SizedBox(height: 6),
-                                if (liabilities.isEmpty)
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      vertical: 6.0,
-                                    ),
-                                    child: Text('No liabilities added yet.'),
-                                  )
-                                else
-                                  ...liabilities.map(
-                                    (liab) => CompactItemCard(
-                                      child: ListTile(
-                                        key: ValueKey('liab-${liab.id}'),
-                                        title: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              liab.name,
-                                              style: theme.textTheme.titleMedium
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              'Min: ₹${liab.planned.toStringAsFixed(2)}',
-                                              style: theme.textTheme.bodyMedium,
-                                            ),
-                                          ],
-                                        ),
-                                        trailing: Wrap(
-                                          spacing: 4,
-                                          children: [
-                                            IconButton(
-                                              icon: Icon(
-                                                Icons.edit,
-                                                color: Theme.of(
-                                                  context,
-                                                ).colorScheme.primary,
-                                              ),
-                                              tooltip: 'Edit in Liabilities',
-                                              onPressed: () {
-                                                TabSwitcher.of(
-                                                  context,
-                                                )?.switchTo(3);
-                                              },
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
+                                  const SizedBox(height: 10),
+                                  ThermometerBar(
+                                    value: spent,
+                                    max: category.budgetLimit <= 0
+                                        ? 1
+                                        : category.budgetLimit,
+                                    height: 7,
                                   ),
-                                const SizedBox(height: 10),
-                                Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
                                     children: [
-                                      Icon(
-                                        Icons.attach_money,
-                                        size: 18,
-                                        color: Theme.of(
-                                          context,
-                                        ).colorScheme.primary,
-                                      ),
-                                      const SizedBox(width: 6),
                                       Text(
-                                        'Savings',
-                                        style: Theme.of(
-                                          context,
-                                        ).textTheme.titleMedium,
+                                        'Spent ₹${spent.toStringAsFixed(2)}',
+                                        style: tabularAmountStyle(
+                                          compactMutedStyle(context),
+                                        ),
+                                      ),
+                                      Text(
+                                        category.budgetLimit > 0
+                                            ? '${((spent / category.budgetLimit) * 100).round()}%'
+                                            : '0%',
+                                        style: tabularAmountStyle(
+                                          compactMutedStyle(context),
+                                        ),
                                       ),
                                     ],
                                   ),
-                                ),
-                                const SizedBox(height: 6),
-                                if (sinkingFunds.isEmpty)
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(
-                                      vertical: 6.0,
-                                    ),
-                                    child: Text('No savings funds added yet.'),
-                                  )
-                                else
-                                  ...sinkingFunds.map(
-                                    (fund) => CompactItemCard(
-                                      child: ListTile(
-                                        key: ValueKey('fund-${fund.id}'),
-                                        title: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              fund.name,
-                                              style: theme.textTheme.titleMedium
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              'Monthly: ₹${fund.monthlyContribution.toStringAsFixed(2)}',
-                                              style: compactMutedStyle(context),
-                                            ),
-                                          ],
-                                        ),
-                                        trailing: Wrap(
-                                          spacing: 4,
-                                          children: [
-                                            IconButton(
-                                              icon: Icon(
-                                                Icons.edit,
-                                                color: Theme.of(
-                                                  context,
-                                                ).colorScheme.primary,
+                                ],
+                              ),
+                            );
+                          }),
+                        const SizedBox(height: 14),
+                        _BudgetSubGroupHeader(
+                          icon: Icons.credit_card_outlined,
+                          label: 'Liabilities',
+                          count: liabilities.length,
+                          color: fin.debt,
+                        ),
+                        const SizedBox(height: 8),
+                        if (liabilities.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Text(
+                              'No liabilities added yet.',
+                              style: compactMutedStyle(context),
+                            ),
+                          )
+                        else
+                          ...liabilities.map(
+                            (liab) => CompactSubItemTile(
+                              key: ValueKey('liab-${liab.id}'),
+                              onTap: () =>
+                                  TabSwitcher.of(context)?.switchTo(3),
+                              child: Row(
+                                children: [
+                                  CategoryIconBadge(
+                                    icon: Icons.credit_card_outlined,
+                                    color: fin.debt,
+                                    backgroundColor: fin.debtContainer,
+                                    size: 36,
+                                    iconSize: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          liab.name,
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
                                               ),
-                                              tooltip: 'Edit in Savings',
-                                              onPressed: () {
-                                                TabSwitcher.of(
-                                                  context,
-                                                )?.switchTo(2);
-                                              },
-                                            ),
-                                          ],
+                                          overflow: TextOverflow.ellipsis,
                                         ),
+                                        Text(
+                                          'Minimum payment',
+                                          style: compactMutedStyle(context),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '₹${liab.planned.toStringAsFixed(2)}',
+                                    style: tabularAmountStyle(
+                                      theme.textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
                                       ),
                                     ),
                                   ),
-                              ],
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 20,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ],
-                      ),
+                        const SizedBox(height: 14),
+                        _BudgetSubGroupHeader(
+                          icon: Icons.savings_outlined,
+                          label: 'Savings',
+                          count: sinkingFunds.length,
+                          color: fin.savings,
+                        ),
+                        const SizedBox(height: 8),
+                        if (sinkingFunds.isEmpty)
+                          Text(
+                            'No savings funds added yet.',
+                            style: compactMutedStyle(context),
+                          )
+                        else
+                          ...sinkingFunds.map(
+                            (fund) => CompactSubItemTile(
+                              key: ValueKey('fund-${fund.id}'),
+                              onTap: () =>
+                                  TabSwitcher.of(context)?.switchTo(2),
+                              child: Row(
+                                children: [
+                                  CategoryIconBadge(
+                                    icon: Icons.savings_outlined,
+                                    color: fin.savings,
+                                    backgroundColor: fin.savingsContainer,
+                                    size: 36,
+                                    iconSize: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          fund.name,
+                                          style: theme.textTheme.titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        Text(
+                                          'Monthly target',
+                                          style: compactMutedStyle(context),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Text(
+                                    '₹${fund.monthlyContribution.toStringAsFixed(2)}',
+                                    style: tabularAmountStyle(
+                                      theme.textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 20,
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           );
         },
       ),
@@ -1485,19 +1624,9 @@ class _BudgetPageState extends State<BudgetPage> {
   Widget _buildSummaryDashboard(
     BuildContext context,
     double totalInc,
-    List<models.BudgetCategory> categories,
+    ActiveOverviewSelection selection,
     AppState appState,
   ) {
-    final theme = Theme.of(context);
-    final selection = selectActiveOverviewSelection(
-      categories: categories,
-      transactions: appState.transactions,
-      liabilities: appState.liabilities,
-      sinkingFunds: appState.sinkingFunds,
-      periodStart: appState.activePeriodStart,
-      periodEndExclusive: _activePeriodEndExclusive(),
-    );
-
     final metrics = calculateOverviewMetrics(
       selection.categories.map(
         (c) => OverviewMetricItem(
@@ -1537,13 +1666,6 @@ class _BudgetPageState extends State<BudgetPage> {
       extraDebt: extraDebtPayments,
       extraFunds: extraFundContributions,
     );
-    final plannedAmount = zeroBasedSummary.plannedTotal;
-    final unplannedAmount = zeroBasedSummary.unallocated;
-    final unallocatedColor = zeroBasedSummary.isBalanced
-        ? theme.colorScheme.tertiary
-        : zeroBasedSummary.isUnderAllocated
-        ? theme.colorScheme.secondary
-        : theme.colorScheme.error;
 
     final overageEntries = selection.categories
         .where((c) {
@@ -1577,169 +1699,88 @@ class _BudgetPageState extends State<BudgetPage> {
       (s, v) => s + v,
     );
 
-    final warnings = <String>[
+    final alerts = <OverviewAlert>[
       if (zeroBasedSummary.isUnderAllocated)
-        '₹${zeroBasedSummary.unallocated.toStringAsFixed(2)} is still unallocated.',
+        OverviewAlert(
+          message:
+              '₹${zeroBasedSummary.unallocated.toStringAsFixed(2)} is still unallocated.',
+          severity: OverviewAlertSeverity.warning,
+        ),
       if (zeroBasedSummary.isOverAllocated)
-        'Budget exceeds income by ₹${zeroBasedSummary.unallocated.abs().toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              'Budget exceeds income by ₹${zeroBasedSummary.unallocated.abs().toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.error,
+        ),
       if (overageEntries.isNotEmpty)
-        '${overageEntries.length} category overage(s), total ₹${overageTotal.toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              '${overageEntries.length} category overage(s), total ₹${overageTotal.toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.error,
+        ),
       if (fundShortfalls.isNotEmpty)
-        '${fundShortfalls.length} savings goal shortfall(s), total ₹${totalFundShortfall.toStringAsFixed(2)}.',
+        OverviewAlert(
+          message:
+              '${fundShortfalls.length} savings goal shortfall(s), total ₹${totalFundShortfall.toStringAsFixed(2)}.',
+          severity: OverviewAlertSeverity.warning,
+        ),
     ];
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-      child: Card(
-        elevation: 2,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            gradient: LinearGradient(
-              colors: [
-                theme.colorScheme.primaryContainer.withValues(alpha: 0.7),
-                theme.colorScheme.surface,
-              ],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-          padding: const EdgeInsets.all(12.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Overview',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Income: ₹${totalInc.toStringAsFixed(2)}',
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: metrics.isOverBudget
-                          ? theme.colorScheme.error
-                          : theme.colorScheme.primary,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      metrics.isOverBudget ? 'Over Budget' : 'On Track',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onPrimary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: _SummaryStat(
-                      title: 'Planned',
-                      amount: plannedAmount,
-                      color: theme.colorScheme.primary,
-                    ),
-                  ),
-                  Expanded(
-                    child: _SummaryStat(
-                      title: 'Unallocated',
-                      amount: unplannedAmount,
-                      color: unallocatedColor,
-                    ),
-                  ),
-                  Expanded(
-                    child: _SummaryStat(
-                      title: 'Spent',
-                      amount: metrics.spent,
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                  Expanded(
-                    child: _SummaryStat(
-                      title: 'Remaining',
-                      amount: metrics.remaining,
-                      color: theme.colorScheme.tertiary,
-                    ),
-                  ),
-                ],
-              ),
-              if (warnings.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                ...warnings.map(
-                  (warning) => Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: CompactStateBanner(
-                      message: warning,
-                      icon: Icons.warning_amber_rounded,
-                      color: theme.colorScheme.error,
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: metrics.progress,
-                  minHeight: 10,
-                  backgroundColor: theme.colorScheme.surfaceContainerHighest,
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    metrics.isOverBudget
-                        ? theme.colorScheme.error
-                        : theme.colorScheme.primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return OverviewHeroCard(
+      title: 'Budget Overview',
+      income: totalInc,
+      planned: zeroBasedSummary.plannedTotal,
+      unallocated: zeroBasedSummary.unallocated,
+      spent: metrics.spent,
+      remaining: metrics.remaining,
+      progress: metrics.progress,
+      isOverBudget: metrics.isOverBudget,
+      isBalanced: zeroBasedSummary.isBalanced,
+      isUnderAllocated: zeroBasedSummary.isUnderAllocated,
+      alerts: alerts,
     );
   }
 }
 
-class _SummaryStat extends StatelessWidget {
-  final String title;
-  final double amount;
+class _BudgetSubGroupHeader extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final int count;
   final Color color;
 
-  const _SummaryStat({
-    required this.title,
-    required this.amount,
+  const _BudgetSubGroupHeader({
+    required this.icon,
+    required this.label,
+    required this.count,
     required this.color,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final theme = Theme.of(context);
+    return Row(
       children: [
-        Text(title, style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 4),
+        Icon(icon, size: 17, color: color),
+        const SizedBox(width: 6),
         Text(
-          '₹${amount.toStringAsFixed(2)}',
-          style: Theme.of(context).textTheme.titleMedium?.copyWith(
-            color: color,
-            fontWeight: FontWeight.bold,
+          label,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '$count',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       ],
