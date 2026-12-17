@@ -12,13 +12,16 @@ import 'screens/reports_screen.dart';
 import 'screens/transaction_screen.dart';
 import 'screens/savings_screen.dart';
 import 'screens/user_guide.dart';
+import 'screens/notification_capture_screen.dart';
 // ui_intents retained only if other parts still reference; remove if unused after refactor.
 // import 'utils/ui_intents.dart';
 import 'services/period_service.dart';
 import 'services/navigation_service.dart';
 import 'services/notification_service.dart';
+import 'services/notification_capture_service.dart';
 import 'services/alerts_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/detected_transaction_sheet.dart';
 // Removed flutter_svg import as the AppBar logo is no longer used
 
 @pragma('vm:entry-point')
@@ -176,7 +179,7 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
 void main() {
   // Ensure bindings before using platform channels (HomeWidget)
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize notifications
+  // Initialize notifications & TnG/bank auto-capture listener bridge
   Future.microtask(() async {
     try {
       await NotificationService.instance.init();
@@ -184,6 +187,9 @@ void main() {
       if (granted) {
         await AlertsService.checkAndNotify();
       }
+    } catch (_) {}
+    try {
+      await NotificationCaptureService.instance.init();
     } catch (_) {}
   });
   // Register background callback for HomeWidget interactive actions after first frame
@@ -316,8 +322,9 @@ class MainScreen extends StatefulWidget {
   State<MainScreen> createState() => _MainScreenState();
 }
 
-class _MainScreenState extends State<MainScreen> {
+class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  bool _recordSheetOpen = false;
   late final List<Widget> _pages = const [
     BudgetPage(),
     TransactionsPage(),
@@ -329,10 +336,48 @@ class _MainScreenState extends State<MainScreen> {
   @override
   void initState() {
     super.initState();
-    // Show the user guide automatically on first launch.
+    WidgetsBinding.instance.addObserver(this);
+    NotificationCaptureService.instance.openRequestedTransaction.addListener(
+      _maybeHandleOpenDetectedTransaction,
+    );
+    // Show the user guide automatically on first launch and check any pending capture intent.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybeShowFirstRunGuide();
+      _maybeHandleOpenDetectedTransaction();
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    NotificationCaptureService.instance.openRequestedTransaction.removeListener(
+      _maybeHandleOpenDetectedTransaction,
+    );
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      NotificationCaptureService.instance.refreshStatusAndPending();
+    }
+  }
+
+  Future<void> _maybeHandleOpenDetectedTransaction() async {
+    if (!mounted || _recordSheetOpen) return;
+    final detected =
+        NotificationCaptureService.instance.openRequestedTransaction.value;
+    if (detected == null) return;
+    NotificationCaptureService.instance.clearOpenRequest();
+    _recordSheetOpen = true;
+    try {
+      if (_selectedIndex != 1) {
+        setState(() => _selectedIndex = 1);
+      }
+      await showRecordDetectedTransactionSheet(context, detected);
+    } finally {
+      _recordSheetOpen = false;
+    }
   }
 
   Future<void> _maybeShowFirstRunGuide() async {
@@ -410,6 +455,13 @@ List<Widget> buildGlobalAppBarActions(BuildContext context) {
       tooltip: 'More',
       itemBuilder: (ctx) => const [
         PopupMenuItem(
+          value: 'auto_capture',
+          child: ListTile(
+            leading: Icon(Icons.notifications_active_outlined),
+            title: Text('Auto-capture (TnG / Bank)'),
+          ),
+        ),
+        PopupMenuItem(
           value: 'close',
           child: ListTile(
             leading: Icon(Icons.task_alt),
@@ -425,7 +477,13 @@ List<Widget> buildGlobalAppBarActions(BuildContext context) {
         ),
       ],
       onSelected: (value) async {
-        if (value == 'close') {
+        if (value == 'auto_capture') {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => const NotificationCaptureScreen(),
+            ),
+          );
+        } else if (value == 'close') {
           // Invoke close flow directly using root navigator context to ensure the dialog appears
           // regardless of the current page.
           final rootCtx =

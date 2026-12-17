@@ -6,9 +6,13 @@ import '../models/models.dart' as models;
 import '../utils/logger.dart';
 import '../utils/currency_input_formatter.dart';
 import '../utils/mutation_guard.dart';
+import '../services/notification_capture_service.dart';
+import '../services/transaction_notification_parser.dart';
 import '../theme/app_theme.dart';
 import '../widgets/compact_cards.dart';
+import '../widgets/detected_transaction_sheet.dart';
 import '../main.dart' show buildGlobalAppBarActions;
+import 'notification_capture_screen.dart';
 
 class TransactionsPage extends StatefulWidget {
   const TransactionsPage({super.key});
@@ -1451,6 +1455,25 @@ class _TransactionsPageState extends State<TransactionsPage> {
             appBar: AppBar(
               title: const Text('Transactions'),
               actions: [
+                ValueListenableBuilder<List<DetectedTransaction>>(
+                  valueListenable:
+                      NotificationCaptureService.instance.pendingTransactions,
+                  builder: (context, pending, _) => IconButton(
+                    tooltip: 'Auto-capture (TnG / Bank)',
+                    icon: Badge(
+                      isLabelVisible: pending.isNotEmpty,
+                      label: Text('${pending.length}'),
+                      child: const Icon(Icons.notifications_active_outlined),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const NotificationCaptureScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Filter transactions',
                   icon: Badge(
@@ -1492,6 +1515,46 @@ class _TransactionsPageState extends State<TransactionsPage> {
                           ),
                         ),
                         if (filterCount > 0) _buildActiveFilterChips(context),
+                        ValueListenableBuilder<List<DetectedTransaction>>(
+                          valueListenable: NotificationCaptureService
+                              .instance
+                              .pendingTransactions,
+                          builder: (context, pending, _) {
+                            if (pending.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final latest = pending.first;
+                            final count = pending.length;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: CompactStateBanner(
+                                icon: Icons.notifications_active_rounded,
+                                color: Theme.of(context).colorScheme.primary,
+                                message: count == 1
+                                    ? 'Detected ₹${latest.amount.toStringAsFixed(2)} (${latest.merchant.isNotEmpty ? latest.merchant : latest.sourceName})'
+                                    : '$count detected TnG/bank payments waiting to record',
+                                trailing: TextButton(
+                                  onPressed: () {
+                                    if (count == 1) {
+                                      showRecordDetectedTransactionSheet(
+                                        context,
+                                        latest,
+                                      );
+                                    } else {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              const NotificationCaptureScreen(),
+                                        ),
+                                      );
+                                    }
+                                  },
+                                  child: Text(count == 1 ? 'Record' : 'Review'),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                         Expanded(
                           child: appState.categories.isEmpty
                               ? const CompactEmptyState(

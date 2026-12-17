@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.7.0] - 2026-12-17
+
+### Highlights
+- **TnG & Bank Notification Auto-Capture**: Automatically recognize outgoing payment notifications from Touch 'n Go eWallet and Malaysian banks locally on Android and trigger a one-tap pre-filled transaction record flow.
+
+### Added
+- Native Android `TransactionNotificationListenerService` supporting Touch 'n Go eWallet, Maybank MAE/M2U, CIMB OCTO/Clicks, Public Bank (PB engage/MyPB), RHB, HLB Connect, AmOnline, Bank Islam, Alliance, Affin, UOB TMRW, OCBC, HSBC, GXBank, AEON Bank, Boost/Boost Bank, GrabPay, ShopeePay, BigPay, Setel, Google/Samsung Wallet, and Malaysian bank SMS alerts (with automatic `RM0.00` telco prefix stripping).
+- Persistent local pending queue (`DetectedTransactionStore`) and deduplication so payments detected while RMinder is closed are safely retained without duplicates.
+- Tap-to-record prompt notification (`Record RM XX.XX?`) that launches directly into the pre-filled Quick-Record sheet.
+- Local merchant-to-category memory so repeat merchants automatically pre-select your preferred budget category.
+- Dedicated **Auto-Capture (TnG & Bank)** settings screen with Notification Access status & shortcut, auto-detect and bank SMS toggles, pending inbox, supported apps list, and an interactive **Test Recognition** simulator.
+- Pending detected transactions banner and notification badge icon on the Transactions screen, plus overflow menu access from all tabs.
+- Automated unit and widget test suite covering TnG, Malaysian banks, bank SMS alerts, and false-positive filtering (OTPs/TACs, promos, reloads, incoming transfers, and failed payments).
+
 ## [1.6.0] - 2026-12-12
 
 ### Highlights

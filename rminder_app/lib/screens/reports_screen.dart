@@ -16,6 +16,7 @@ import '../services/overview_metrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/compact_cards.dart';
 import '../widgets/overview_hero_card.dart';
+import 'notification_capture_screen.dart';
 import 'user_guide.dart' show showUserGuide;
 
 class ReportingPage extends StatefulWidget {
@@ -896,6 +897,13 @@ class _ReportingPageState extends State<ReportingPage>
             tooltip: 'More',
             itemBuilder: (ctx) => [
               const PopupMenuItem(
+                value: 'auto_capture',
+                child: ListTile(
+                  leading: Icon(Icons.notifications_active_outlined),
+                  title: Text('Auto-capture (TnG / Bank)'),
+                ),
+              ),
+              const PopupMenuItem(
                 value: 'close',
                 child: ListTile(
                   leading: Icon(Icons.task_alt),
@@ -957,6 +965,13 @@ class _ReportingPageState extends State<ReportingPage>
             ],
             onSelected: (value) async {
               switch (value) {
+                case 'auto_capture':
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const NotificationCaptureScreen(),
+                    ),
+                  );
+                  break;
                 case 'close':
                   await PeriodService.closeActivePeriod(context);
                   break;
