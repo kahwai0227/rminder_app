@@ -1,38 +1,31 @@
-import 'package:flutter/material.dart';
 import 'dart:async';
-import 'package:home_widget/home_widget.dart';
 import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:home_widget/home_widget.dart';
+import 'package:provider/provider.dart';
 import 'db/rminder_database.dart';
 import 'models/models.dart' as models;
-import 'package:provider/provider.dart';
 import 'providers/app_state.dart';
 import 'screens/budget_screen.dart';
 import 'screens/liability_screen.dart';
-import 'screens/reports_screen.dart';
-import 'screens/transaction_screen.dart';
-import 'screens/savings_screen.dart';
-import 'screens/user_guide.dart';
 import 'screens/notification_capture_screen.dart';
-// ui_intents retained only if other parts still reference; remove if unused after refactor.
-// import 'utils/ui_intents.dart';
-import 'services/period_service.dart';
-import 'services/navigation_service.dart';
-import 'services/notification_service.dart';
-import 'services/notification_capture_service.dart';
+import 'screens/reports_screen.dart';
+import 'screens/savings_screen.dart';
+import 'screens/transaction_screen.dart';
+import 'screens/user_guide.dart';
 import 'services/alerts_service.dart';
+import 'services/navigation_service.dart';
+import 'services/notification_capture_service.dart';
+import 'services/notification_service.dart';
+import 'services/period_service.dart';
+import 'services/transaction_notification_parser.dart';
 import 'theme/app_theme.dart';
 import 'widgets/detected_transaction_sheet.dart';
-// Removed flutter_svg import as the AppBar logo is no longer used
+import 'widgets/sheets/report_edit_sheets.dart';
 
 @pragma('vm:entry-point')
 FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
-  // Ensure bindings for platform channels when running in background isolate
   WidgetsFlutterBinding.ensureInitialized();
-  // This is invoked from the Android Home Screen Widget via background intent.
-  // We support a minimal quick-add flow using query params in the URI.
-  // Scheme examples:
-  // rminder://add-transaction?amount=12.34&categoryId=1&note=Lunch
-  // rminder://widget?action=cat_prev|cat_next|key|clear|backspace|save&value=1|2|3
   if (data == null) return;
   try {
     if (data.host == 'add-transaction') {
@@ -41,7 +34,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
       final categoryId = int.tryParse(params['categoryId'] ?? '');
       final note = params['note'] ?? 'Quick add';
       if (amount != null && categoryId != null && categoryId > 0) {
-        // Insert via our DB helper to preserve side-effects (liabilities/sinking funds)
         final txn = models.Transaction(
           categoryId: categoryId,
           amount: amount,
@@ -49,7 +41,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
           note: note,
         );
         await RMinderDatabase.instance.insertTransaction(txn);
-        // Trigger widget refresh
         await HomeWidget.updateWidget(name: 'QuickAddWidgetProvider');
       }
     } else if (data.host == 'widget') {
@@ -62,7 +53,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
             final next = vis == 1 ? 0 : 1;
             await HomeWidget.saveWidgetData<int>('cat_list_visible', next);
             if (next == 1) {
-              // Reset to first page when opening list
               await HomeWidget.saveWidgetData<int>('cat_list_page', 0);
             }
             await HomeWidget.updateWidget(name: 'QuickAddWidgetProvider');
@@ -110,7 +100,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
             } else if (v.length == 1 &&
                 v.codeUnitAt(0) >= 48 &&
                 v.codeUnitAt(0) <= 57) {
-              // Single digit
               if (digits.length < 9) {
                 digits = digits + v;
               }
@@ -141,7 +130,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
           break;
         case 'save':
           {
-            // Compose values from stored state
             final jsonStr = await HomeWidget.getWidgetData<String>(
               'categories_json',
             );
@@ -164,7 +152,6 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
                 note: null,
               );
               await RMinderDatabase.instance.insertTransaction(txn);
-              // Reset amount after save
               await HomeWidget.saveWidgetData<String>('amount_str', '');
               await HomeWidget.saveWidgetData<String>('amount_digits', '');
             }
@@ -177,33 +164,27 @@ FutureOr<void> homeWidgetBackgroundCallback(Uri? data) async {
 }
 
 void main() {
-  // Ensure bindings before using platform channels (HomeWidget)
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize notifications & TnG/bank auto-capture listener bridge
   Future.microtask(() async {
     try {
       await NotificationService.instance.init();
       final granted = await NotificationService.instance.requestPermissions();
       if (granted) {
         await AlertsService.checkAndNotify();
+        await AlertsService.scheduleDailyRecordReminder();
       }
     } catch (_) {}
     try {
       await NotificationCaptureService.instance.init();
     } catch (_) {}
   });
-  // Register background callback for HomeWidget interactive actions after first frame
   WidgetsBinding.instance.addPostFrameCallback((_) {
     _registerHomeWidgetCallbackWithRetry();
   });
   runApp(const MyApp());
-  // Sync categories for widget once app is up
-  // Don't block startup; schedule async sync
   Future.microtask(syncWidgetCategories);
-  // Initialize the active period start if missing (post-upgrade safety)
   Future.microtask(() async {
     try {
-      // This call now infers and persists a sensible default if absent
       await RMinderDatabase.instance.getActivePeriodStart();
     } catch (_) {}
   });
@@ -216,13 +197,8 @@ Future<void> _registerHomeWidgetCallbackWithRetry({int attempts = 3}) async {
         homeWidgetBackgroundCallback,
       );
       return;
-    } catch (e) {
-      // MissingPluginException can happen very early; retry a couple times.
-      if (i == attempts - 1) {
-        // Give up silently; widget still functions for launch intents.
-        // You can add logging here if desired.
-        return;
-      }
+    } catch (_) {
+      if (i == attempts - 1) return;
       await Future.delayed(const Duration(milliseconds: 300));
     }
   }
@@ -246,16 +222,12 @@ List<_WidgetCategoryDto> _parseCategories(String? jsonStr) {
   }
 }
 
-// Format display string from raw digit-only cents string.
-// Example: digits "" -> "" (widget shows 0.00); "1" -> "0.01"; "123" -> "1.23"
 String _formatFromDigits(String digits) {
   if (digits.isEmpty) return '';
   final n = int.tryParse(digits) ?? 0;
-  final d = (n / 100).toStringAsFixed(2);
-  return d;
+  return (n / 100).toStringAsFixed(2);
 }
 
-// Convert raw digits to amount double.
 double? _amountFromDigits(String digits) {
   if (digits.isEmpty) return null;
   final n = int.tryParse(digits);
@@ -271,7 +243,6 @@ Future<void> syncWidgetCategories() async {
     final jsonStr = json.encode(mapped);
     await HomeWidget.saveWidgetData<String>('categories_json', jsonStr);
     await HomeWidget.saveWidgetData<int>('cat_list_visible', 0);
-    // Initialize index if absent
     final idx = await HomeWidget.getWidgetData<int>('cat_index');
     if (idx == null) {
       await HomeWidget.saveWidgetData<int>('cat_index', 0);
@@ -287,20 +258,27 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [ChangeNotifierProvider(create: (_) => AppState())],
-      child: MaterialApp(
-        title: 'RMinder',
-        debugShowCheckedModeBanner: false,
-        theme: AppTheme.light(),
-        darkTheme: AppTheme.dark(),
-        themeMode: ThemeMode.system,
-        navigatorKey: NavigationService.instance.navigatorKey,
-        home: const MainScreen(),
+      child: Selector<AppState, ({AppThemePreset preset, ThemeMode mode})>(
+        selector: (_, state) => (
+          preset: state.themePreset,
+          mode: state.themeMode,
+        ),
+        builder: (context, themeConfig, _) {
+          return MaterialApp(
+            title: 'RMinder',
+            debugShowCheckedModeBanner: false,
+            theme: AppTheme.light(preset: themeConfig.preset),
+            darkTheme: AppTheme.dark(preset: themeConfig.preset),
+            themeMode: themeConfig.mode,
+            navigatorKey: NavigationService.instance.navigatorKey,
+            home: const MainScreen(),
+          );
+        },
       ),
     );
   }
 }
 
-// Optional helper: call this from a settings screen to wire the widget to a default category
 Future<void> setQuickAddCategory({required int categoryId}) async {
   await HomeWidget.saveWidgetData<int>('quick_add_category_id', categoryId);
   await HomeWidget.updateWidget(name: 'QuickAddWidgetProvider');
@@ -316,6 +294,53 @@ class TabSwitcher extends InheritedWidget {
       switchTo != oldWidget.switchTo;
 }
 
+class _LazyIndexedStack extends StatefulWidget {
+  final int index;
+  final List<Widget Function()> builders;
+
+  const _LazyIndexedStack({required this.index, required this.builders});
+
+  @override
+  State<_LazyIndexedStack> createState() => _LazyIndexedStackState();
+}
+
+class _LazyIndexedStackState extends State<_LazyIndexedStack> {
+  late List<Widget?> _built;
+
+  @override
+  void initState() {
+    super.initState();
+    _built = List<Widget?>.filled(widget.builders.length, null);
+    _ensureBuilt(widget.index);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LazyIndexedStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.builders.length != widget.builders.length) {
+      _built = List<Widget?>.filled(widget.builders.length, null);
+    }
+    _ensureBuilt(widget.index);
+  }
+
+  void _ensureBuilt(int index) {
+    if (index >= 0 && index < _built.length && _built[index] == null) {
+      _built[index] = widget.builders[index]();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IndexedStack(
+      index: widget.index,
+      children: [
+        for (var i = 0; i < _built.length; i++)
+          _built[i] ?? const SizedBox.shrink(),
+      ],
+    );
+  }
+}
+
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
   @override
@@ -325,12 +350,12 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   int _selectedIndex = 0;
   bool _recordSheetOpen = false;
-  late final List<Widget> _pages = const [
-    BudgetPage(),
-    TransactionsPage(),
-    SavingsScreen(),
-    LiabilitiesPage(),
-    ReportingPage(),
+  late final List<Widget Function()> _pageBuilders = [
+    () => const BudgetPage(),
+    () => const TransactionsPage(),
+    () => const SavingsScreen(),
+    () => const LiabilitiesPage(),
+    () => const ReportingPage(),
   ];
 
   @override
@@ -340,7 +365,6 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     NotificationCaptureService.instance.openRequestedTransaction.addListener(
       _maybeHandleOpenDetectedTransaction,
     );
-    // Show the user guide automatically on first launch and check any pending capture intent.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybeShowFirstRunGuide();
       _maybeHandleOpenDetectedTransaction();
@@ -393,14 +417,34 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  Widget _buildTransactionsNavIcon({required bool selected}) {
+    final baseIcon = Icon(
+      selected ? Icons.receipt_long : Icons.receipt_long_outlined,
+    );
+    return ValueListenableBuilder<List<DetectedTransaction>>(
+      valueListenable: NotificationCaptureService.instance.pendingTransactions,
+      builder: (ctx, pending, _) {
+        final count = pending.length;
+        return Badge.count(
+          count: count,
+          isLabelVisible: count > 0,
+          child: baseIcon,
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return TabSwitcher(
       switchTo: (i) =>
-          setState(() => _selectedIndex = i.clamp(0, _pages.length - 1)),
+          setState(() => _selectedIndex = i.clamp(0, _pageBuilders.length - 1)),
       child: Scaffold(
-        body: _pages[_selectedIndex],
+        body: _LazyIndexedStack(
+          index: _selectedIndex,
+          builders: _pageBuilders,
+        ),
         bottomNavigationBar: DecoratedBox(
           decoration: BoxDecoration(
             border: Border(
@@ -413,28 +457,28 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
             selectedIndex: _selectedIndex,
             onDestinationSelected: (i) => setState(() => _selectedIndex = i),
             labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            destinations: const [
-              NavigationDestination(
+            destinations: [
+              const NavigationDestination(
                 icon: Icon(Icons.account_balance_wallet_outlined),
                 selectedIcon: Icon(Icons.account_balance_wallet),
                 label: 'Budget',
               ),
               NavigationDestination(
-                icon: Icon(Icons.receipt_long_outlined),
-                selectedIcon: Icon(Icons.receipt_long),
+                icon: _buildTransactionsNavIcon(selected: false),
+                selectedIcon: _buildTransactionsNavIcon(selected: true),
                 label: 'Transactions',
               ),
-              NavigationDestination(
+              const NavigationDestination(
                 icon: Icon(Icons.savings_outlined),
                 selectedIcon: Icon(Icons.savings),
                 label: 'Savings',
               ),
-              NavigationDestination(
+              const NavigationDestination(
                 icon: Icon(Icons.credit_card_outlined),
                 selectedIcon: Icon(Icons.credit_card),
                 label: 'Liabilities',
               ),
-              NavigationDestination(
+              const NavigationDestination(
                 icon: Icon(Icons.pie_chart_outline_rounded),
                 selectedIcon: Icon(Icons.pie_chart_rounded),
                 label: 'Report',
@@ -447,8 +491,8 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
   }
 }
 
-/// Common app bar action that injects a global overflow menu with Close Period.
-/// Use this on pages that own their own AppBar to make the action available everywhere.
+/// Common app bar action that injects a global overflow menu with Settings,
+/// Auto-Capture, Close Period, and User Guide.
 List<Widget> buildGlobalAppBarActions(BuildContext context) {
   return [
     PopupMenuButton<String>(
@@ -469,6 +513,13 @@ List<Widget> buildGlobalAppBarActions(BuildContext context) {
           ),
         ),
         PopupMenuItem(
+          value: 'settings',
+          child: ListTile(
+            leading: Icon(Icons.palette_outlined),
+            title: Text('Appearance & Currency'),
+          ),
+        ),
+        PopupMenuItem(
           value: 'guide',
           child: ListTile(
             leading: Icon(Icons.help_outline),
@@ -484,13 +535,12 @@ List<Widget> buildGlobalAppBarActions(BuildContext context) {
             ),
           );
         } else if (value == 'close') {
-          // Invoke close flow directly using root navigator context to ensure the dialog appears
-          // regardless of the current page.
           final rootCtx =
               NavigationService.instance.navigatorKey.currentContext ?? context;
           await PeriodService.closeActivePeriod(rootCtx);
+        } else if (value == 'settings') {
+          await showSettingsSheet(context);
         } else if (value == 'guide') {
-          // Open the user guide dialog
           await showUserGuide(context);
         }
       },

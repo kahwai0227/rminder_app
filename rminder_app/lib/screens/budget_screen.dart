@@ -1,38 +1,32 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../providers/app_state.dart';
+
 import '../db/rminder_database.dart';
-import '../models/models.dart' as models;
-import '../utils/logger.dart';
-import '../utils/mutation_guard.dart';
-import '../services/overview_input_selector_service.dart';
-import '../services/overview_metrics_service.dart';
+import '../main.dart' show TabSwitcher, buildGlobalAppBarActions;
+import '../providers/app_state.dart';
+import '../services/notification_capture_service.dart';
+import '../services/period_summary_service.dart';
+import '../services/transaction_notification_parser.dart';
 import '../theme/app_theme.dart';
-import '../widgets/charts.dart';
+import '../utils/formatters.dart';
+import '../utils/mutation_guard.dart';
+import '../utils/ui_intents.dart';
 import '../widgets/compact_cards.dart';
-import '../widgets/overview_hero_card.dart';
-import '../main.dart' show TabSwitcher; // reuse the inherited widget
-import '../utils/currency_input_formatter.dart';
-import '../main.dart' show buildGlobalAppBarActions;
+import '../widgets/sheets/budget_sheets.dart';
+import '../widgets/sheets/transaction_form_sheet.dart';
 
 class BudgetPage extends StatefulWidget {
   const BudgetPage({super.key});
+
   @override
   State<BudgetPage> createState() => _BudgetPageState();
 }
 
 class _BudgetPageState extends State<BudgetPage> {
   final ScrollController _budgetScroll = ScrollController();
-  double _carryIncome = 0.0; // one-time income for the active period
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _refreshBudgetData();
-    });
-  }
+  final GlobalKey _expensesSectionKey = GlobalKey();
+  bool _incomeExpanded = false;
+  bool _onboardingDismissed = false;
 
   @override
   void dispose() {
@@ -40,738 +34,57 @@ class _BudgetPageState extends State<BudgetPage> {
     super.dispose();
   }
 
-  Future<void> _loadCarryIncome() async {
-    try {
-      final appState = Provider.of<AppState>(context, listen: false);
-      // Wait for the next tick to prevent markNeedsBuild during build errors
-      await Future.delayed(Duration.zero);
-      // Ensure data is loaded
-      if (appState.activePeriodStart == null) {
-        await appState.loadAllData();
-      }
-      final d = appState.activePeriodStart;
-      if (d != null) {
-        final key =
-            'carry_income:${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-        final str = await RMinderDatabase.instance.getSetting(key);
-        final val = double.tryParse(str ?? '0') ?? 0.0;
-        if (mounted) setState(() => _carryIncome = val);
-      }
-    } catch (e, st) {
-      logError(e, st);
-    }
-  }
-
-  Future<void> _refreshBudgetData() async {
-    try {
-      final appState = Provider.of<AppState>(context, listen: false);
-      await appState.refresh();
-      if (!mounted) return;
-      await _loadCarryIncome();
-    } catch (e, st) {
-      logError(e, st);
-    }
-  }
-
-  double totalIncome(AppState state) =>
-      state.incomeSources.fold(0.0, (s, i) => s + i.amount) + _carryIncome;
-
-  DateTime _activePeriodEndExclusive() {
-    final now = DateTime.now();
-    return DateTime(now.year, now.month, now.day).add(const Duration(days: 1));
-  }
-
-  double _extraDebtPaymentsForActivePeriod(AppState state) {
-    if (state.activePeriodStart == null) return 0.0;
-    final paidByLiability = AppState.computePaidByLiabilityForPeriod(
-      liabilities: state.liabilities,
-      transactions: state.transactions,
-      periodStart: state.activePeriodStart!,
-      periodEndExclusive: _activePeriodEndExclusive(),
-    );
-
-    double extraDebt = 0.0;
-    for (final liab in state.liabilities.where((l) => !l.isArchived)) {
-      final liabId = liab.id;
-      if (liabId == null) continue;
-      final paid = paidByLiability[liabId] ?? 0.0;
-      final over = paid - liab.planned;
-      if (over > 0) {
-        extraDebt += over;
-      }
-    }
-    return extraDebt;
-  }
-
-  double _extraFundContributionsForActivePeriod(AppState state) {
-    double extraFunds = 0.0;
-    for (final fund in state.sinkingFunds) {
-      final fundId = fund.id;
-      if (fundId == null) continue;
-      final contributed = state.contributedToFundsThisMonth[fundId] ?? 0.0;
-      final over = contributed - fund.monthlyContribution;
-      if (over > 0) {
-        extraFunds += over;
-      }
-    }
-    return extraFunds;
-  }
-
-  // Compute extras beyond plan for debts and funds within the active period
-  double _extrasBeyondPlanForActivePeriod(AppState state) {
-    final extraDebt = _extraDebtPaymentsForActivePeriod(state);
-    final extraFunds = _extraFundContributionsForActivePeriod(state);
-    final extras = extraDebt + extraFunds;
-    return extras > 0 ? extras : 0.0;
-  }
-
-  Future<void> _showAddIncomeSourceDialog() async {
-    final nameController = TextEditingController();
-    final amountController = TextEditingController(text: '0.00');
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Add Income Source'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            StatefulBuilder(
-              builder: (context, setState) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Income Name',
-                      ),
-                      maxLength: 15,
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    if (nameController.text.length >= 15)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 4.0),
-                        child: Text(
-                          'Maximum characters reached',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.red,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            TextField(
-              controller: amountController,
-              decoration: const InputDecoration(
-                labelText: 'Amount',
-                prefixText: '₹ ',
-              ),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: false,
-                signed: false,
-              ),
-              inputFormatters: [CurrencyInputFormatter()],
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameController.text.trim();
-              final amount = double.tryParse(amountController.text.trim()) ?? 0;
-              if (name.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Name cannot be empty.')),
-                );
-                return;
-              }
-              if (amount <= 0) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Amount must be greater than 0.'),
-                  ),
-                );
-                return;
-              }
-              await runGuardedMutation(
-                context: context,
-                failureMessage: 'Failed to add income source.',
-                action: () async {
-                  await RMinderDatabase.instance.insertIncomeSource(
-                    models.IncomeSource(name: name, amount: amount),
-                  );
-                },
-                onSuccess: () async {
-                  await Provider.of<AppState>(context, listen: false).refresh();
-                  if (context.mounted) Navigator.pop(context);
-                },
-              );
-            },
-            child: const Text('Add'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showEditCarryIncomeDialog() async {
-    final state = Provider.of<AppState>(context, listen: false);
-    if (state.activePeriodStart == null) return;
-    final controller = TextEditingController(
-      text: _carryIncome.toStringAsFixed(2),
-    );
-    final period = state.activePeriodStart!;
-    final key =
-        'carry_income:${period.year.toString().padLeft(4, '0')}-${period.month.toString().padLeft(2, '0')}-${period.day.toString().padLeft(2, '0')}';
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit Carry-forward Income'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                labelText: 'Amount',
-                prefixText: '₹ ',
-              ),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: false,
-                signed: false,
-              ),
-              inputFormatters: [CurrencyInputFormatter()],
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final amount = double.tryParse(controller.text.trim()) ?? 0.0;
-              await runGuardedMutation(
-                context: context,
-                failureMessage: 'Failed to save carry-forward income.',
-                action: () async {
-                  await RMinderDatabase.instance.setSetting(
-                    key,
-                    amount.toStringAsFixed(2),
-                  );
-                },
-                onSuccess: () async {
-                  if (!mounted) return;
-                  setState(() => _carryIncome = amount);
-                  if (context.mounted) Navigator.pop(context);
-                },
-              );
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _deleteCarryIncome() async {
-    final state = Provider.of<AppState>(context, listen: false);
-    if (state.activePeriodStart == null) return;
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Delete carry-forward?'),
-        content: const Text(
-          'This removes the one-time carry-forward amount for this active period.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true || !mounted) return;
-    final period = state.activePeriodStart!;
-    final key =
-        'carry_income:${period.year.toString().padLeft(4, '0')}-${period.month.toString().padLeft(2, '0')}-${period.day.toString().padLeft(2, '0')}';
-    await runGuardedMutation(
-      context: context,
-      failureMessage: 'Failed to delete carry-forward income.',
-      action: () async {
-        await RMinderDatabase.instance.deleteSetting(key);
-      },
-      onSuccess: () async {
-        if (!mounted) return;
-        setState(() => _carryIncome = 0.0);
-      },
-    );
-  }
-
-  Future<void> _deleteIncomeSource(int id) async {
-    final shouldDelete = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete Income'),
-        content: const Text(
-          'Are you sure you want to delete this income source?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (shouldDelete == true && mounted) {
-      await runGuardedMutation(
-        context: context,
-        failureMessage: 'Failed to delete income source.',
-        action: () async {
-          await RMinderDatabase.instance.deleteIncomeSource(id);
-        },
-        onSuccess: () async {
-          await Provider.of<AppState>(context, listen: false).refresh();
-        },
+  void _scrollToExpenses() {
+    final targetCtx = _expensesSectionKey.currentContext;
+    if (targetCtx != null) {
+      Scrollable.ensureVisible(
+        targetCtx,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
       );
     }
   }
 
-  Future<void> _showEditIncomeSourceDialog(models.IncomeSource source) async {
-    final nameController = TextEditingController(text: source.name);
-    final amountController = TextEditingController(
-      text: source.amount.toStringAsFixed(2),
-    );
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit Income Source'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            StatefulBuilder(
-              builder: (context, setState) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Income Name',
-                      ),
-                      maxLength: 15,
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    if (nameController.text.length >= 15)
-                      const Padding(
-                        padding: EdgeInsets.only(left: 4.0),
-                        child: Text(
-                          'Maximum characters reached',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.red,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-            TextField(
-              controller: amountController,
-              decoration: const InputDecoration(
-                labelText: 'Amount',
-                prefixText: '₹ ',
-              ),
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: false,
-                signed: false,
-              ),
-              inputFormatters: [CurrencyInputFormatter()],
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameController.text.trim();
-              final amount = double.tryParse(amountController.text.trim()) ?? 0;
-              if (name.isEmpty) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Name cannot be empty.')),
-                );
-                return;
-              }
-              if (amount <= 0) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Amount must be greater than 0.'),
-                  ),
-                );
-                return;
-              }
-              await runGuardedMutation(
-                context: context,
-                failureMessage: 'Failed to update income source.',
-                action: () async {
-                  await RMinderDatabase.instance.updateIncomeSource(
-                    models.IncomeSource(
-                      id: source.id,
-                      name: name,
-                      amount: amount,
-                    ),
-                  );
-                },
-                onSuccess: () async {
-                  await Provider.of<AppState>(context, listen: false).refresh();
-                  if (context.mounted) Navigator.pop(context);
-                },
-              );
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _showAddCategoryDialog() async {
-    final state = Provider.of<AppState>(context, listen: false);
-    final unbudgeted = state.categories.where((c) => !c.inBudget).toList();
-    String selectedCatId = unbudgeted.isNotEmpty
-        ? unbudgeted.first.id.toString()
-        : 'new';
-
-    final nameController = TextEditingController();
-    final limitController = TextEditingController(text: '0.00');
-    double sliderValue = 0;
-    final allocated = state.categories
-        .where((c) => c.inBudget)
-        .fold<double>(0.0, (s, c) => s + c.budgetLimit);
-    final extras = _extrasBeyondPlanForActivePeriod(state);
-    final available = totalIncome(state) - allocated - extras;
-    final double maxValue = totalIncome(state) > 0
-        ? (available.clamp(0.0, totalIncome(state))).toDouble()
-        : 10000.0;
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Add Budget Category'),
-        content: SizedBox(
-          width: 480,
-          child: SingleChildScrollView(
-            child: StatefulBuilder(
-              builder: (context, setState) {
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (unbudgeted.isNotEmpty) ...[
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Expanded(
-                            child: DropdownButtonFormField<String>(
-                              initialValue: selectedCatId,
-                              decoration: const InputDecoration(
-                                labelText: 'Select Category',
-                              ),
-                              items: [
-                                ...unbudgeted.map(
-                                  (c) => DropdownMenuItem(
-                                    value: c.id.toString(),
-                                    child: Text(c.name),
-                                  ),
-                                ),
-                                const DropdownMenuItem(
-                                  value: 'new',
-                                  child: Text('+ Create New Category'),
-                                ),
-                              ],
-                              onChanged: (val) {
-                                setState(() {
-                                  selectedCatId = val!;
-                                });
-                              },
-                            ),
-                          ),
-                          if (selectedCatId != 'new')
-                            IconButton(
-                              icon: const Icon(
-                                Icons.delete_forever,
-                                color: Colors.red,
-                              ),
-                              tooltip: 'Permanently Delete Category',
-                              onPressed: () async {
-                                final cat = unbudgeted.firstWhere(
-                                  (c) => c.id.toString() == selectedCatId,
-                                );
-                                final hasTransactions = await RMinderDatabase
-                                    .instance
-                                    .hasTransactionsForCategory(cat.id ?? 0);
-                                if (!context.mounted) return;
-                                final confirm = await showDialog<bool>(
-                                  context: context,
-                                  builder: (ctx) => AlertDialog(
-                                    title: const Text(
-                                      'Completely Delete Category?!',
-                                    ),
-                                    content: Text(
-                                      hasTransactions
-                                          ? 'WARNING: This inactive category has past transactions. Deleting it completely will PERMANENTLY delete all associated past transactions too! Do you want to proceed?'
-                                          : 'Are you sure you want to permanently delete this inactive category?',
-                                    ),
-                                    actions: [
-                                      TextButton(
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, false),
-                                        child: const Text('Cancel'),
-                                      ),
-                                      ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.red,
-                                        ),
-                                        onPressed: () =>
-                                            Navigator.pop(ctx, true),
-                                        child: const Text('Delete Permanently'),
-                                      ),
-                                    ],
-                                  ),
-                                );
-
-                                if (confirm != true || !context.mounted) return;
-                                await runGuardedMutation(
-                                  context: context,
-                                  failureMessage: 'Failed to delete category.',
-                                  action: () async {
-                                    await RMinderDatabase.instance
-                                        .deleteCategoryCascade(cat.id!);
-                                  },
-                                  onSuccess: () async {
-                                    await Provider.of<AppState>(
-                                      context,
-                                      listen: false,
-                                    ).refresh();
-                                    if (!context.mounted) return;
-                                    Navigator.pop(
-                                      context,
-                                    ); // close the Add Budget dialog
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Category completely deleted.',
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                );
-                              },
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (selectedCatId == 'new') ...[
-                      TextField(
-                        controller: nameController,
-                        decoration: const InputDecoration(
-                          labelText: 'New Category Name',
-                        ),
-                        maxLength: 15,
-                        onChanged: (_) => setState(() {}),
-                      ),
-                      if (nameController.text.length >= 15)
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4.0),
-                          child: Text(
-                            'Maximum characters reached',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.red,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                    ],
-                    const SizedBox(height: 16),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Monthly Limit',
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
-                        ),
-                        Text(
-                          'Avail: ₹${maxValue.toStringAsFixed(2)}',
-                          style: tabularAmountStyle(compactMutedStyle(context)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 6,
-                        activeTrackColor: Theme.of(context).colorScheme.primary,
-                        inactiveTrackColor: Theme.of(
-                          context,
-                        ).colorScheme.surfaceContainerHighest,
-                        thumbColor: Theme.of(context).colorScheme.primary,
-                        overlayColor: Theme.of(
-                          context,
-                        ).colorScheme.primary.withValues(alpha: 0.16),
-                        valueIndicatorColor: Theme.of(
-                          context,
-                        ).colorScheme.primary,
-                      ),
-                      child: Slider(
-                        value: sliderValue,
-                        min: 0,
-                        max: maxValue,
-                        divisions: null,
-                        label: '₹${sliderValue.toStringAsFixed(2)}',
-                        onChanged: (v) {
-                          setState(() {
-                            sliderValue = v;
-                            limitController.text = v.toStringAsFixed(2);
-                          });
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: limitController,
-                      decoration: const InputDecoration(
-                        labelText: 'Amount',
-                        prefixText: '₹ ',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: false,
-                        signed: false,
-                      ),
-                      inputFormatters: [CurrencyInputFormatter()],
-                      onChanged: (val) {
-                        final parsed = double.tryParse(val) ?? 0;
-                        setState(
-                          () => sliderValue = parsed
-                              .clamp(0.0, maxValue)
-                              .toDouble(),
-                        );
-                      },
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final budgetLimit =
-                  double.tryParse(
-                    limitController.text.trim().replaceAll(',', ''),
-                  ) ??
-                  0;
-              if (budgetLimit > 0) {
-                if (selectedCatId == 'new') {
-                  final name = nameController.text.trim();
-                  if (name.isNotEmpty) {
-                    await runGuardedMutation(
-                      context: context,
-                      failureMessage: 'Failed to add budget category.',
-                      action: () async {
-                        await RMinderDatabase.instance.insertCategory(
-                          models.BudgetCategory(
-                            name: name,
-                            budgetLimit: budgetLimit,
-                            spent: 0,
-                            inBudget: true,
-                          ),
-                        );
-                      },
-                      onSuccess: () async {
-                        await Provider.of<AppState>(
-                          context,
-                          listen: false,
-                        ).refresh();
-                        if (context.mounted) Navigator.pop(context);
-                      },
-                    );
-                  }
-                } else {
-                  final cat = unbudgeted.firstWhere(
-                    (c) => c.id.toString() == selectedCatId,
-                  );
-                  await runGuardedMutation(
-                    context: context,
-                    failureMessage: 'Failed to add category to budget.',
-                    action: () async {
-                      await RMinderDatabase.instance.updateCategory(
-                        models.BudgetCategory(
-                          id: cat.id,
-                          name: cat.name,
-                          budgetLimit: budgetLimit,
-                          spent: cat.spent,
-                          inBudget: true,
-                        ),
-                      );
-                    },
-                    onSuccess: () async {
-                      await Provider.of<AppState>(
-                        context,
-                        listen: false,
-                      ).refresh();
-                      if (context.mounted) Navigator.pop(context);
-                    },
-                  );
-                }
-              }
-            },
-            child: const Text('Add'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _applyPreviousPeriodTemplate() async {
-    final state = Provider.of<AppState>(context, listen: false);
-    final active = state.activePeriodStart;
-    if (active == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Active period is not ready yet.')),
+  void _handleAddCategory(BuildContext context, double totalIncome) {
+    if (totalIncome <= 0.005) {
+      showUndoSnackBar(
+        context,
+        message: 'Add your income first to start assigning.',
+        undoLabel: 'Add Income',
+        onUndo: () => showIncomeFormSheet(context),
       );
       return;
     }
+    showCategoryFormSheet(context);
+  }
+
+  void _handleQuickLog(BuildContext context) {
+    final appState = context.read<AppState>();
+    if (appState.categories.isEmpty) {
+      final hasIncome = appState.activePeriodSummary.income > 0.005;
+      showUndoSnackBar(
+        context,
+        message: hasIncome
+            ? 'Add a category first to log spending.'
+            : 'Add your income first, then a category to log spending.',
+        undoLabel: hasIncome ? 'Add Category' : 'Add Income',
+        onUndo: () => hasIncome
+            ? showCategoryFormSheet(context)
+            : showIncomeFormSheet(context),
+      );
+      return;
+    }
+    showTransactionFormSheet(context);
+  }
+
+  Future<void> _applyPreviousPeriodTemplate() async {
+    final appState = context.read<AppState>();
+    final active = appState.activePeriodStart;
+    if (active == null) {
+      showUndoSnackBar(context, message: 'Active period is not ready yet.');
+      return;
+    }
+
     final closed = await RMinderDatabase.instance.getClosedMonthsWithClosedAt();
     final candidates =
         closed
@@ -780,41 +93,38 @@ class _BudgetPageState extends State<BudgetPage> {
             )
             .toList()
           ..sort((a, b) => a['closedAt']!.compareTo(b['closedAt']!));
+
+    if (!mounted) return;
     if (candidates.isEmpty) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('No previous closed period found for template copy.'),
-        ),
+      showUndoSnackBar(
+        context,
+        message: 'No previous closed period found to copy.',
       );
       return;
     }
 
     final templatePeriod = candidates.last['start']!;
-    final periodLabel =
-        '${templatePeriod.year}-${templatePeriod.month.toString().padLeft(2, '0')}-${templatePeriod.day.toString().padLeft(2, '0')}';
-    if (!mounted) return;
+    final periodLabel = AppFormatters.formatShortDate(templatePeriod);
     final shouldApply = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (dialogCtx) => AlertDialog(
         title: const Text('Copy previous period budget?'),
         content: Text(
-          'This will copy budget categories and limits from $periodLabel into the current active budget.',
+          'Copies category limits from $periodLabel into this active period.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
             child: const Text('Cancel'),
           ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
             child: const Text('Copy'),
           ),
         ],
       ),
     );
-    if (shouldApply != true) return;
-    if (!mounted) return;
+    if (shouldApply != true || !mounted) return;
 
     var touched = 0;
     await runGuardedMutation(
@@ -823,234 +133,21 @@ class _BudgetPageState extends State<BudgetPage> {
       action: () async {
         touched = await RMinderDatabase.instance.applyBudgetTemplateFromPeriod(
           templatePeriodStart: templatePeriod,
-          liabilities: state.liabilities,
-          sinkingFunds: state.sinkingFunds,
+          liabilities: appState.liabilities,
+          sinkingFunds: appState.sinkingFunds,
         );
+        await appState.refresh();
+        await appState.syncWidgetCategories();
+        UiIntents.categoriesChangedEvent.value++;
       },
       onSuccess: () async {
-        await state.refresh();
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Copied $touched category budget(s) from template.'),
-          ),
+        showUndoSnackBar(
+          context,
+          message: 'Copied $touched category budget(s) from $periodLabel.',
         );
       },
     );
-  }
-
-  Future<void> _showEditCategoryDialog(models.BudgetCategory category) async {
-    final state = Provider.of<AppState>(context, listen: false);
-    final nameController = TextEditingController(text: category.name);
-    double sliderValue = category.budgetLimit;
-    final allocatedOthers = state.categories
-        .where((c) => c.id != category.id)
-        .fold<double>(0.0, (s, c) => s + c.budgetLimit);
-    final extras = _extrasBeyondPlanForActivePeriod(state);
-    final totalInc = totalIncome(state);
-    final available = totalInc - allocatedOthers - extras;
-    final double maxValue = totalInc > 0
-        ? (available.clamp(0.0, totalInc)).toDouble()
-        : 10000.0;
-    sliderValue = sliderValue.clamp(0.0, maxValue).toDouble();
-    final limitController = TextEditingController(
-      text: sliderValue.toStringAsFixed(2),
-    );
-    await showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Edit Budget Category'),
-        content: SizedBox(
-          width: 480,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              StatefulBuilder(
-                builder: (context, setState) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextField(
-                        controller: nameController,
-                        decoration: const InputDecoration(
-                          labelText: 'Category Name',
-                        ),
-                        maxLength: 15,
-                        onChanged: (_) => setState(() {}),
-                      ),
-                      if (nameController.text.length >= 15)
-                        const Padding(
-                          padding: EdgeInsets.only(left: 4.0),
-                          child: Text(
-                            'Maximum characters reached',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.red,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 16),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Monthly Limit',
-                            style: Theme.of(context).textTheme.titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          Text(
-                            'Max: ₹${maxValue.toStringAsFixed(2)}',
-                            style: tabularAmountStyle(
-                              compactMutedStyle(context),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 6,
-                          activeTrackColor: Theme.of(
-                            context,
-                          ).colorScheme.primary,
-                          inactiveTrackColor: Theme.of(
-                            context,
-                          ).colorScheme.surfaceContainerHighest,
-                          thumbColor: Theme.of(context).colorScheme.primary,
-                          overlayColor: Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.16),
-                          valueIndicatorColor: Theme.of(
-                            context,
-                          ).colorScheme.primary,
-                        ),
-                        child: Slider(
-                          value: sliderValue,
-                          min: 0,
-                          max: maxValue,
-                          divisions: null,
-                          label: '₹${sliderValue.toStringAsFixed(2)}',
-                          onChanged: (v) {
-                            setState(() {
-                              sliderValue = v;
-                              limitController.text = v.toStringAsFixed(2);
-                            });
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: limitController,
-                        decoration: const InputDecoration(
-                          labelText: 'Amount',
-                          prefixText: '₹ ',
-                        ),
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: false,
-                          signed: false,
-                        ),
-                        inputFormatters: [CurrencyInputFormatter()],
-                        onChanged: (val) {
-                          final parsed = double.tryParse(val) ?? 0;
-                          setState(
-                            () => sliderValue = parsed
-                                .clamp(0.0, maxValue)
-                                .toDouble(),
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameController.text.trim();
-              final budgetLimit =
-                  double.tryParse(
-                    limitController.text.trim().replaceAll(',', ''),
-                  ) ??
-                  0;
-              if (name.isNotEmpty && budgetLimit > 0) {
-                await runGuardedMutation(
-                  context: context,
-                  failureMessage: 'Failed to update category.',
-                  action: () async {
-                    await RMinderDatabase.instance.updateCategory(
-                      models.BudgetCategory(
-                        id: category.id,
-                        name: name,
-                        budgetLimit: budgetLimit,
-                        spent: category.spent,
-                      ),
-                    );
-                  },
-                  onSuccess: () async {
-                    await Provider.of<AppState>(
-                      context,
-                      listen: false,
-                    ).refresh();
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                );
-              }
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _removeFromBudget(models.BudgetCategory category) async {
-    final shouldRemove = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Remove from Budget?'),
-        content: const Text(
-          'This will remove the category from the active budget, but keep your past transactions safe.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
-    );
-    if (shouldRemove == true && mounted) {
-      await runGuardedMutation(
-        context: context,
-        failureMessage: 'Failed to remove category from budget.',
-        action: () async {
-          await RMinderDatabase.instance.updateCategory(
-            models.BudgetCategory(
-              id: category.id,
-              name: category.name,
-              budgetLimit: category.budgetLimit,
-              spent: category.spent,
-              inBudget: false,
-            ),
-          );
-        },
-        onSuccess: () async {
-          await Provider.of<AppState>(context, listen: false).refresh();
-        },
-      );
-    }
   }
 
   @override
@@ -1060,557 +157,77 @@ class _BudgetPageState extends State<BudgetPage> {
         title: const Text('Budget'),
         actions: buildGlobalAppBarActions(context),
       ),
-      body: Consumer<AppState>(
-        builder: (context, appState, child) {
-          if (appState.isLoading) {
+      floatingActionButton: SizedBox(
+        height: 44,
+        child: FloatingActionButton.extended(
+          heroTag: 'budget_quick_log_fab',
+          onPressed: () => _handleQuickLog(context),
+          icon: const Icon(Icons.add_rounded, size: 19),
+          label: const Text('Log'),
+        ),
+      ),
+      body: Selector<AppState, (bool, int, String)>(
+        selector: (_, s) => (s.isLoading, s.dataVersion, s.currencyCode),
+        builder: (context, slice, _) {
+          final isLoading = slice.$1;
+          final currencyCode = slice.$3;
+          final appState = context.read<AppState>();
+
+          if (isLoading && appState.dataVersion == 0) {
             return const Center(child: CircularProgressIndicator());
           }
 
-          final totalInc = totalIncome(appState);
-          final categories = appState.categories
-              .where((c) => c.inBudget)
-              .toList();
-          final incomeSources = appState.incomeSources;
-          final sinkingFunds = appState.sinkingFunds;
-          final liabilities = appState.liabilities;
-          final theme = Theme.of(context);
-          final fin = context.financeColors;
-
-          final selection = selectActiveOverviewSelection(
-            categories: categories,
-            transactions: appState.transactions,
-            liabilities: liabilities,
-            sinkingFunds: sinkingFunds,
-            periodStart: appState.activePeriodStart,
-            periodEndExclusive: _activePeriodEndExclusive(),
+          final summary = appState.activePeriodSummary;
+          final hasIncome = summary.income > 0.005;
+          final hasInBudgetExpenses = summary.expenses.any(
+            (e) => appState.categoryById[e.categoryId]?.inBudget ?? false,
           );
+          final showOnboarding =
+              !_onboardingDismissed && (!hasIncome || !hasInBudgetExpenses);
 
-          final expenseCategories = categories
-              .where(
-                (c) =>
-                    !liabilities.any((l) => l.budgetCategoryId == c.id) &&
-                    !sinkingFunds.any((f) => f.budgetCategoryId == c.id),
-              )
-              .toList();
-
-          return Scrollbar(
-            controller: _budgetScroll,
-            thumbVisibility: true,
-            child: SingleChildScrollView(
+          return RefreshIndicator(
+            onRefresh: appState.refresh,
+            child: Scrollbar(
               controller: _budgetScroll,
-              padding: kCompactPagePadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: ListView(
+                controller: _budgetScroll,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: kCompactPagePaddingWithFab,
                 children: [
-                  _buildSummaryDashboard(
+                  _buildKpiStrip(context, summary, currencyCode),
+                  _buildAttentionSection(context, appState, summary),
+                  _buildPendingCapturePill(context),
+                  if (hasIncome) ...[
+                    const SizedBox(height: kCompactSectionGap),
+                    _buildCollapsedIncomeBar(
+                      context,
+                      appState,
+                      summary,
+                      currencyCode,
+                    ),
+                  ],
+                  if (showOnboarding) ...[
+                    const SizedBox(height: kCompactSectionGap),
+                    _buildOnboardingChecklist(
+                      context,
+                      appState,
+                      summary,
+                      allowDismiss: hasIncome,
+                    ),
+                  ],
+                  const SizedBox(height: kCompactSectionGap),
+                  _buildExpensesSection(
                     context,
-                    totalInc,
-                    selection,
                     appState,
+                    summary,
+                    currencyCode,
                   ),
                   const SizedBox(height: kCompactSectionGap),
-                  // Income Section
-                  CompactSectionCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        CompactSectionHeader(
-                          title: 'Income',
-                          subtitle: incomeSources.isEmpty && _carryIncome <= 0
-                              ? 'Add your income sources'
-                              : 'Total ₹${totalInc.toStringAsFixed(2)} this period',
-                          trailing: FilledButton.tonalIcon(
-                            icon: const Icon(Icons.add, size: 18),
-                            label: const Text('Add'),
-                            onPressed: _showAddIncomeSourceDialog,
-                          ),
-                        ),
-                        if (_carryIncome > 0)
-                          CompactSubItemTile(
-                            onTap: _showEditCarryIncomeDialog,
-                            child: Row(
-                              children: [
-                                CategoryIconBadge(
-                                  icon: Icons.forward_to_inbox_rounded,
-                                  color: fin.positive,
-                                  backgroundColor: fin.positiveContainer,
-                                  size: 38,
-                                  iconSize: 19,
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Carry-forward',
-                                        style: theme.textTheme.titleMedium
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                      Text(
-                                        'One-time period rollover',
-                                        style: compactMutedStyle(context),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Text(
-                                  '₹${_carryIncome.toStringAsFixed(2)}',
-                                  style: tabularAmountStyle(
-                                    theme.textTheme.titleMedium?.copyWith(
-                                      color: fin.positive,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                PopupMenuButton<String>(
-                                  iconSize: 20,
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(),
-                                  onSelected: (value) {
-                                    if (value == 'edit') {
-                                      _showEditCarryIncomeDialog();
-                                    } else if (value == 'delete') {
-                                      _deleteCarryIncome();
-                                    }
-                                  },
-                                  itemBuilder: (_) => const [
-                                    PopupMenuItem(
-                                      value: 'edit',
-                                      child: ListTile(
-                                        dense: true,
-                                        leading: Icon(Icons.edit_outlined),
-                                        title: Text('Edit'),
-                                      ),
-                                    ),
-                                    PopupMenuItem(
-                                      value: 'delete',
-                                      child: ListTile(
-                                        dense: true,
-                                        leading: Icon(Icons.delete_outline),
-                                        title: Text('Delete'),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (incomeSources.isEmpty)
-                          const CompactEmptyState(
-                            icon: Icons.payments_outlined,
-                            title: 'No income sources yet',
-                            message:
-                                'Add at least one source to start allocating your budget.',
-                          )
-                        else
-                          ...incomeSources.map(
-                            (src) => CompactSubItemTile(
-                              onTap: () => _showEditIncomeSourceDialog(src),
-                              child: Row(
-                                children: [
-                                  CategoryIconBadge(
-                                    icon: Icons.account_balance_wallet_outlined,
-                                    color: fin.positive,
-                                    backgroundColor: fin.positiveContainer,
-                                    size: 38,
-                                    iconSize: 19,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Text(
-                                      src.name,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    '₹${src.amount.toStringAsFixed(2)}',
-                                    style: tabularAmountStyle(
-                                      theme.textTheme.titleMedium?.copyWith(
-                                        color: fin.positive,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  PopupMenuButton<String>(
-                                    iconSize: 20,
-                                    padding: EdgeInsets.zero,
-                                    onSelected: (value) {
-                                      if (value == 'edit') {
-                                        _showEditIncomeSourceDialog(src);
-                                      } else if (value == 'delete') {
-                                        _deleteIncomeSource(src.id!);
-                                      }
-                                    },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(
-                                        value: 'edit',
-                                        child: ListTile(
-                                          dense: true,
-                                          leading: Icon(Icons.edit_outlined),
-                                          title: Text('Edit'),
-                                        ),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: ListTile(
-                                          dense: true,
-                                          leading: Icon(Icons.delete_outline),
-                                          title: Text('Delete'),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  // Budget Plan Section
-                  CompactSectionCard(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        CompactSectionHeader(
-                          title: 'Budget Plan',
-                          subtitle: 'Expenses, liabilities & savings',
-                          trailing: Wrap(
-                            spacing: 6,
-                            children: [
-                              IconButton.outlined(
-                                tooltip: 'Copy last period template',
-                                icon: const Icon(Icons.copy_all, size: 19),
-                                onPressed: _applyPreviousPeriodTemplate,
-                              ),
-                              FilledButton.icon(
-                                icon: const Icon(Icons.add, size: 18),
-                                label: const Text('Add'),
-                                onPressed: () {
-                                  if (totalInc == 0) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Please add your income before adding a budget category.',
-                                        ),
-                                      ),
-                                    );
-                                  } else {
-                                    _showAddCategoryDialog();
-                                  }
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        _BudgetSubGroupHeader(
-                          icon: Icons.shopping_bag_outlined,
-                          label: 'Expenses',
-                          count: expenseCategories.length,
-                          color: fin.expense,
-                        ),
-                        const SizedBox(height: 8),
-                        if (expenseCategories.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(
-                              'No expense categories added yet.',
-                              style: compactMutedStyle(context),
-                            ),
-                          )
-                        else
-                          ...expenseCategories.map((category) {
-                            final spent =
-                                selection.spentByCategory[category.id ?? -1] ??
-                                0.0;
-                            final remaining = category.budgetLimit - spent;
-                            final isOver = remaining < -0.005;
-                            return CompactSubItemTile(
-                              key: ValueKey(category.id),
-                              onTap: () => _showEditCategoryDialog(category),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      CategoryIconBadge(
-                                        icon: Icons.shopping_bag_outlined,
-                                        color: fin.expense,
-                                        backgroundColor: fin.expenseContainer,
-                                        size: 36,
-                                        iconSize: 18,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              category.name,
-                                              style: theme.textTheme.titleMedium
-                                                  ?.copyWith(
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              'Limit: ₹${category.budgetLimit.toStringAsFixed(2)}',
-                                              style: tabularAmountStyle(
-                                                compactMutedStyle(context),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.end,
-                                        children: [
-                                          Text(
-                                            isOver
-                                                ? '-₹${remaining.abs().toStringAsFixed(2)}'
-                                                : '₹${remaining.toStringAsFixed(2)}',
-                                            style: tabularAmountStyle(
-                                              theme.textTheme.titleSmall
-                                                  ?.copyWith(
-                                                    color: isOver
-                                                        ? fin.negative
-                                                        : fin.positive,
-                                                    fontWeight: FontWeight.w700,
-                                                  ),
-                                            ),
-                                          ),
-                                          Text(
-                                            isOver ? 'over' : 'left',
-                                            style: theme.textTheme.labelSmall
-                                                ?.copyWith(
-                                                  color: theme
-                                                      .colorScheme
-                                                      .onSurfaceVariant,
-                                                ),
-                                          ),
-                                        ],
-                                      ),
-                                      PopupMenuButton<String>(
-                                        iconSize: 20,
-                                        padding: EdgeInsets.zero,
-                                        onSelected: (value) {
-                                          if (value == 'edit') {
-                                            _showEditCategoryDialog(category);
-                                          } else if (value == 'remove') {
-                                            _removeFromBudget(category);
-                                          }
-                                        },
-                                        itemBuilder: (_) => const [
-                                          PopupMenuItem(
-                                            value: 'edit',
-                                            child: ListTile(
-                                              dense: true,
-                                              leading: Icon(
-                                                Icons.edit_outlined,
-                                              ),
-                                              title: Text('Edit limit'),
-                                            ),
-                                          ),
-                                          PopupMenuItem(
-                                            value: 'remove',
-                                            child: ListTile(
-                                              dense: true,
-                                              leading: Icon(
-                                                Icons.remove_circle_outline,
-                                              ),
-                                              title: Text('Remove from budget'),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 10),
-                                  ThermometerBar(
-                                    value: spent,
-                                    max: category.budgetLimit <= 0
-                                        ? 1
-                                        : category.budgetLimit,
-                                    height: 7,
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        'Spent ₹${spent.toStringAsFixed(2)}',
-                                        style: tabularAmountStyle(
-                                          compactMutedStyle(context),
-                                        ),
-                                      ),
-                                      Text(
-                                        category.budgetLimit > 0
-                                            ? '${((spent / category.budgetLimit) * 100).round()}%'
-                                            : '0%',
-                                        style: tabularAmountStyle(
-                                          compactMutedStyle(context),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                            );
-                          }),
-                        const SizedBox(height: 14),
-                        _BudgetSubGroupHeader(
-                          icon: Icons.credit_card_outlined,
-                          label: 'Liabilities',
-                          count: liabilities.length,
-                          color: fin.debt,
-                        ),
-                        const SizedBox(height: 8),
-                        if (liabilities.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(
-                              'No liabilities added yet.',
-                              style: compactMutedStyle(context),
-                            ),
-                          )
-                        else
-                          ...liabilities.map(
-                            (liab) => CompactSubItemTile(
-                              key: ValueKey('liab-${liab.id}'),
-                              onTap: () =>
-                                  TabSwitcher.of(context)?.switchTo(3),
-                              child: Row(
-                                children: [
-                                  CategoryIconBadge(
-                                    icon: Icons.credit_card_outlined,
-                                    color: fin.debt,
-                                    backgroundColor: fin.debtContainer,
-                                    size: 36,
-                                    iconSize: 18,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          liab.name,
-                                          style: theme.textTheme.titleMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        Text(
-                                          'Minimum payment',
-                                          style: compactMutedStyle(context),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    '₹${liab.planned.toStringAsFixed(2)}',
-                                    style: tabularAmountStyle(
-                                      theme.textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 20,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        const SizedBox(height: 14),
-                        _BudgetSubGroupHeader(
-                          icon: Icons.savings_outlined,
-                          label: 'Savings',
-                          count: sinkingFunds.length,
-                          color: fin.savings,
-                        ),
-                        const SizedBox(height: 8),
-                        if (sinkingFunds.isEmpty)
-                          Text(
-                            'No savings funds added yet.',
-                            style: compactMutedStyle(context),
-                          )
-                        else
-                          ...sinkingFunds.map(
-                            (fund) => CompactSubItemTile(
-                              key: ValueKey('fund-${fund.id}'),
-                              onTap: () =>
-                                  TabSwitcher.of(context)?.switchTo(2),
-                              child: Row(
-                                children: [
-                                  CategoryIconBadge(
-                                    icon: Icons.savings_outlined,
-                                    color: fin.savings,
-                                    backgroundColor: fin.savingsContainer,
-                                    size: 36,
-                                    iconSize: 18,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          fund.name,
-                                          style: theme.textTheme.titleMedium
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        Text(
-                                          'Monthly target',
-                                          style: compactMutedStyle(context),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Text(
-                                    '₹${fund.monthlyContribution.toStringAsFixed(2)}',
-                                    style: tabularAmountStyle(
-                                      theme.textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    Icons.chevron_right_rounded,
-                                    size: 20,
-                                    color: theme.colorScheme.onSurfaceVariant,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                  _buildCommitmentsSection(
+                    context,
+                    appState,
+                    summary,
+                    currencyCode,
                   ),
                 ],
               ),
@@ -1621,138 +238,856 @@ class _BudgetPageState extends State<BudgetPage> {
     );
   }
 
-  Widget _buildSummaryDashboard(
+  Widget _buildKpiStrip(
     BuildContext context,
-    double totalInc,
-    ActiveOverviewSelection selection,
-    AppState appState,
+    PeriodSummary summary,
+    String currencyCode,
   ) {
-    final metrics = calculateOverviewMetrics(
-      selection.categories.map(
-        (c) => OverviewMetricItem(
-          planned: c.budgetLimit,
-          spent: selection.spentByCategory[c.id!] ?? 0.0,
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    final zb = summary.zeroBased;
+    final exp = summary.expenseMetrics;
+    final currencySym = AppFormatters.currencyForCode(currencyCode).symbol;
+
+    final rawLeftToSpend = exp.planned - exp.spent;
+    final isOverSpent = rawLeftToSpend < -0.005;
+
+    final String headlineLabel;
+    final String headlineValue;
+    final Color? headlineValueColor;
+    final Widget headlineAction;
+
+    if (summary.income <= 0.005) {
+      headlineLabel = 'Ready to Assign';
+      headlineValue = AppFormatters.formatAmount(0, currencyCode: currencyCode);
+      headlineValueColor = theme.colorScheme.onSurfaceVariant;
+      headlineAction = _KpiActionPill(
+        label: 'Add Income →',
+        foreground: theme.colorScheme.onPrimaryContainer,
+        background: theme.colorScheme.primaryContainer,
+        onTap: () => showIncomeFormSheet(context),
+      );
+    } else if (zb.isUnderAllocated) {
+      headlineLabel = 'Ready to Assign';
+      headlineValue = AppFormatters.formatAmount(
+        zb.unallocated,
+        currencyCode: currencyCode,
+      );
+      headlineValueColor = theme.colorScheme.primary;
+      headlineAction = _KpiActionPill(
+        label:
+            'Assign ${AppFormatters.formatAmount(zb.unallocated, currencyCode: currencyCode)} →',
+        foreground: theme.colorScheme.onPrimaryContainer,
+        background: theme.colorScheme.primaryContainer,
+        onTap: () => showQuickAssignSheet(context),
+      );
+    } else if (zb.isOverAllocated) {
+      headlineLabel = 'Over-assigned';
+      headlineValue = AppFormatters.formatSigned(
+        zb.unallocated,
+        currencyCode: currencyCode,
+      );
+      headlineValueColor = fin.negative;
+      headlineAction = _KpiActionPill(
+        label:
+            'Over-assigned ${AppFormatters.formatAmount(zb.unallocated.abs(), currencyCode: currencyCode)}',
+        foreground: fin.negative,
+        background: fin.negativeContainer,
+        onTap: _scrollToExpenses,
+      );
+    } else {
+      headlineLabel = 'Ready to Assign';
+      headlineValue = AppFormatters.formatAmount(0, currencyCode: currencyCode);
+      headlineValueColor = fin.positive;
+      headlineAction = StatusPill(
+        label: 'Every $currencySym assigned ✓',
+        color: fin.positive,
+        backgroundColor: fin.positiveContainer,
+      );
+    }
+
+    final progressColor = exp.isOverBudget
+        ? fin.negative
+        : exp.progress >= 0.85
+        ? fin.warning
+        : theme.colorScheme.primary;
+
+    return CompactKpiStrip(
+      headlineLabel: headlineLabel,
+      headlineValue: headlineValue,
+      headlineValueColor: headlineValueColor,
+      headlineAction: headlineAction,
+      metrics: [
+        CompactKpiMetric(
+          label: 'Income',
+          value: AppFormatters.formatAmount(
+            summary.income,
+            currencyCode: currencyCode,
+          ),
         ),
-      ),
+        CompactKpiMetric(
+          label: 'Spent',
+          value: AppFormatters.formatAmount(
+            exp.spent,
+            currencyCode: currencyCode,
+          ),
+        ),
+        CompactKpiMetric(
+          label: 'Left to Spend',
+          value: isOverSpent
+              ? '-${AppFormatters.formatAmount(rawLeftToSpend.abs(), currencyCode: currencyCode)}'
+              : AppFormatters.formatAmount(
+                  rawLeftToSpend.clamp(0.0, double.infinity),
+                  currencyCode: currencyCode,
+                ),
+          valueColor: isOverSpent ? fin.negative : fin.positive,
+        ),
+      ],
+      progress: exp.progress,
+      progressColor: progressColor,
+      expandedContent: _buildZeroBasedBreakdown(context, summary, currencyCode),
     );
-    final spendingCategoryBudget = metrics.planned;
-    final plannedDebt = appState.liabilities
-        .where((l) => !l.isArchived)
-        .fold<double>(0.0, (sum, l) => sum + l.planned);
-    final plannedFunds = appState.sinkingFunds.fold<double>(
-      0.0,
-      (sum, f) {
-        final remainingToTarget = (f.targetAmount - f.balance).clamp(
-          0.0,
-          double.infinity,
+  }
+
+  Widget _buildZeroBasedBreakdown(
+    BuildContext context,
+    PeriodSummary summary,
+    String currencyCode,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    final zb = summary.zeroBased;
+    final debtTotal = zb.plannedDebt + zb.extraDebt;
+    final savingsTotal = zb.plannedFunds + zb.extraFunds;
+
+    final debtLabel = zb.extraDebt > 0.005
+        ? 'Debt (Min ${AppFormatters.formatCompact(zb.plannedDebt, currencyCode: currencyCode)} + Extra ${AppFormatters.formatCompact(zb.extraDebt, currencyCode: currencyCode)})'
+        : 'Debt Minimums';
+    final savingsLabel = zb.extraFunds > 0.005
+        ? 'Savings (Plan ${AppFormatters.formatCompact(zb.plannedFunds, currencyCode: currencyCode)} + Extra ${AppFormatters.formatCompact(zb.extraFunds, currencyCode: currencyCode)})'
+        : 'Savings Plans';
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _BreakdownLine(
+          label: 'Expenses Planned',
+          value: AppFormatters.formatAmount(
+            zb.baseCategoryBudget,
+            currencyCode: currencyCode,
+          ),
+        ),
+        const SizedBox(height: 5),
+        _BreakdownLine(
+          label: debtLabel,
+          value: AppFormatters.formatAmount(
+            debtTotal,
+            currencyCode: currencyCode,
+          ),
+        ),
+        const SizedBox(height: 5),
+        _BreakdownLine(
+          label: savingsLabel,
+          value: AppFormatters.formatAmount(
+            savingsTotal,
+            currencyCode: currencyCode,
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 6),
+          child: Divider(height: 0.75),
+        ),
+        _BreakdownLine(
+          label: 'Assigned vs Income',
+          value:
+              '${AppFormatters.formatAmount(zb.plannedTotal, currencyCode: currencyCode)} / ${AppFormatters.formatAmount(zb.income, currencyCode: currencyCode)}',
+          bold: true,
+        ),
+        const SizedBox(height: 5),
+        _BreakdownLine(
+          label: 'Cash Left in Period',
+          value: AppFormatters.formatAmount(
+            summary.netCashLeft,
+            currencyCode: currencyCode,
+          ),
+          valueColor: summary.netCashLeft < -0.005
+              ? fin.negative
+              : theme.colorScheme.primary,
+          bold: true,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAttentionSection(
+    BuildContext context,
+    AppState appState,
+    PeriodSummary summary,
+  ) {
+    if (summary.attentionItems.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final rows = summary.attentionItems.map((item) {
+      VoidCallback? onAction;
+      if (item.actionType == 'adjust_category' &&
+          item.targetCategoryId != null) {
+        final cat = appState.categoryById[item.targetCategoryId!];
+        if (cat != null) {
+          onAction = () => showCategoryFormSheet(context, existing: cat);
+        }
+      } else if (item.actionType == 'assign') {
+        onAction = () => showQuickAssignSheet(context);
+      } else if (item.actionType == 'review_budget') {
+        onAction = _scrollToExpenses;
+      }
+
+      return AttentionPillRow(
+        message: item.message,
+        actionLabel: item.actionLabel,
+        onAction: onAction,
+        isError: item.severity == AttentionSeverity.error,
+      );
+    }).toList();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: CollapsibleAttentionPill(items: rows),
+    );
+  }
+
+  Widget _buildPendingCapturePill(BuildContext context) {
+    return ValueListenableBuilder<List<DetectedTransaction>>(
+      valueListenable: NotificationCaptureService.instance.pendingTransactions,
+      builder: (context, pending, _) {
+        if (pending.isEmpty) return const SizedBox.shrink();
+        final count = pending.length;
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: CollapsibleAttentionPill(
+            opportunityIcon: Icons.notifications_active_outlined,
+            opportunityMessage:
+                '$count ${count == 1 ? 'payment' : 'payments'} ready to log',
+            opportunityActionLabel: 'Review →',
+            onOpportunityTap: () => TabSwitcher.of(context)?.switchTo(1),
+          ),
         );
-        final effectivePlan = f.monthlyContribution.clamp(
-          0.0,
-          remainingToTarget,
-        );
-        return sum + effectivePlan;
       },
     );
+  }
 
-    final extraDebtPayments = _extraDebtPaymentsForActivePeriod(appState);
-    final extraFundContributions = _extraFundContributionsForActivePeriod(
-      appState,
-    );
-    final zeroBasedSummary = calculateZeroBasedBudgetSummary(
-      income: totalInc,
-      baseCategoryBudget: spendingCategoryBudget,
-      plannedDebt: plannedDebt,
-      plannedFunds: plannedFunds,
-      extraDebt: extraDebtPayments,
-      extraFunds: extraFundContributions,
-    );
+  Widget _buildCollapsedIncomeBar(
+    BuildContext context,
+    AppState appState,
+    PeriodSummary summary,
+    String currencyCode,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    final sources = appState.incomeSources;
+    final hasCarry = summary.carryIncome > 0.005;
+    final count = sources.length;
+    final sourceSummary =
+        '$count ${count == 1 ? 'source' : 'sources'}${hasCarry ? ' + carry' : ''}';
 
-    final overageEntries = selection.categories
-        .where((c) {
-          final spent = selection.spentByCategory[c.id!] ?? 0.0;
-          return spent - c.budgetLimit > 0.01;
-        })
-        .map((c) {
-          final spent = selection.spentByCategory[c.id!] ?? 0.0;
-          return spent - c.budgetLimit;
-        })
+    return GroupedSurface(
+      dividerIndent: 12,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => setState(() => _incomeExpanded = !_incomeExpanded),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 46),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                child: Row(
+                  children: [
+                    CategoryIconBadge(
+                      icon: Icons.account_balance_wallet_outlined,
+                      color: fin.positive,
+                      backgroundColor: fin.positiveContainer,
+                      size: 28,
+                      iconSize: 15,
+                    ),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Income · ${AppFormatters.formatAmount(summary.income, currencyCode: currencyCode)}',
+                            style: tabularAmountStyle(
+                              theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            sourceSummary,
+                            style: compactMutedStyle(context),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: const Size(0, 32),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text('Add'),
+                      onPressed: () => showIncomeFormSheet(context),
+                    ),
+                    AnimatedRotation(
+                      turns: _incomeExpanded ? 0.5 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_incomeExpanded) ...[
+          if (hasCarry && appState.activePeriodStart != null)
+            CompactListRow(
+              icon: Icons.forward_to_inbox_rounded,
+              iconColor: fin.positive,
+              iconBackgroundColor: fin.positiveContainer,
+              title: 'Carry-forward',
+              subtitle: 'One-time rollover',
+              trailingPrimary: AppFormatters.formatAmount(
+                summary.carryIncome,
+                currencyCode: currencyCode,
+              ),
+              trailingPrimaryColor: fin.positive,
+              onTap: () => showCarryIncomeSheet(
+                context,
+                currentAmount: summary.carryIncome,
+                periodStart: appState.activePeriodStart!,
+              ),
+            ),
+          ...sources.map(
+            (src) => CompactListRow(
+              icon: Icons.payments_outlined,
+              iconColor: fin.positive,
+              iconBackgroundColor: fin.positiveContainer,
+              title: src.name,
+              trailingPrimary: AppFormatters.formatAmount(
+                src.amount,
+                currencyCode: currencyCode,
+              ),
+              trailingPrimaryColor: fin.positive,
+              onTap: () => showIncomeFormSheet(context, existing: src),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildOnboardingChecklist(
+    BuildContext context,
+    AppState appState,
+    PeriodSummary summary, {
+    bool allowDismiss = false,
+  }) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    final hasIncome = summary.income > 0.005;
+    final hasExpenses = summary.expenses.any(
+      (e) => appState.categoryById[e.categoryId]?.inBudget ?? false,
+    );
+    final hasSpent = summary.expenseMetrics.spent > 0.005;
+    final doneCount =
+        (hasIncome ? 1 : 0) + (hasExpenses ? 1 : 0) + (hasSpent ? 1 : 0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CompactSectionHeader(
+          title: 'GET STARTED',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              StatusPill(
+                label: '$doneCount of 3 done',
+                color: theme.colorScheme.primary,
+                backgroundColor: theme.colorScheme.primaryContainer,
+              ),
+              if (allowDismiss) ...[
+                const SizedBox(width: 4),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    minimumSize: const Size(0, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: () => setState(() => _onboardingDismissed = true),
+                  child: const Text('Dismiss'),
+                ),
+              ],
+            ],
+          ),
+        ),
+        GroupedSurface(
+          dividerIndent: 52,
+          children: [
+            CompactListRow(
+              icon: hasIncome
+                  ? Icons.check_circle_rounded
+                  : Icons.looks_one_outlined,
+              iconColor: hasIncome ? fin.positive : theme.colorScheme.primary,
+              iconBackgroundColor: hasIncome
+                  ? fin.positiveContainer
+                  : theme.colorScheme.primaryContainer,
+              title: '1. Add your income',
+              subtitle: 'Start with salary or monthly cash inflow',
+              trailingWidget: Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              onTap: () => showIncomeFormSheet(context),
+            ),
+            CompactListRow(
+              icon: hasExpenses
+                  ? Icons.check_circle_rounded
+                  : Icons.looks_two_outlined,
+              iconColor: hasExpenses ? fin.positive : theme.colorScheme.primary,
+              iconBackgroundColor: hasExpenses
+                  ? fin.positiveContainer
+                  : theme.colorScheme.primaryContainer,
+              title: '2. Set expense limits',
+              subtitle: 'Add everyday categories like Food & Transport',
+              trailingWidget: Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              onTap: () => _handleAddCategory(context, summary.income),
+            ),
+            CompactListRow(
+              icon: hasSpent
+                  ? Icons.check_circle_rounded
+                  : Icons.looks_3_outlined,
+              iconColor: hasSpent ? fin.positive : theme.colorScheme.primary,
+              iconBackgroundColor: hasSpent
+                  ? fin.positiveContainer
+                  : theme.colorScheme.primaryContainer,
+              title: '3. Log your first spend',
+              subtitle: 'Tap here or use + Log anytime',
+              trailingWidget: Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              onTap: () => _handleQuickLog(context),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExpensesSection(
+    BuildContext context,
+    AppState appState,
+    PeriodSummary summary,
+    String currencyCode,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+
+    final inBudgetExpenses = summary.expenses
+        .where((e) => appState.categoryById[e.categoryId]?.inBudget ?? false)
         .toList();
-    final overageTotal = overageEntries.fold<double>(0.0, (s, v) => s + v);
 
-    final fundShortfalls = appState.sinkingFunds
-        .map((f) {
-          final contributed = appState.contributedToFundsThisMonth[f.id] ?? 0.0;
-          final remainingToTarget = (f.targetAmount - f.balance).clamp(
-            0.0,
-            double.infinity,
-          );
-          final effectivePlan = f.monthlyContribution.clamp(
-            0.0,
-            remainingToTarget,
-          );
-          return effectivePlan - contributed;
-        })
-        .where((shortfall) => shortfall > 0.01)
-        .toList();
-    final totalFundShortfall = fundShortfalls.fold<double>(
-      0.0,
-      (s, v) => s + v,
+    return Column(
+      key: _expensesSectionKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CompactSectionHeader(
+          title: 'EXPENSES · ${inBudgetExpenses.length}',
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Copy previous period budget',
+                icon: const Icon(Icons.copy_all_rounded, size: 18),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                onPressed: _applyPreviousPeriodTemplate,
+              ),
+              const SizedBox(width: 4),
+              FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('Add'),
+                onPressed: () => _handleAddCategory(context, summary.income),
+              ),
+            ],
+          ),
+        ),
+        if (inBudgetExpenses.isEmpty)
+          GroupedSurface(
+            children: [
+              CompactEmptyState(
+                icon: Icons.shopping_bag_outlined,
+                title: 'No expense categories yet',
+                message: 'Add spending limits to track what is left each day.',
+                action: FilledButton.tonalIcon(
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                  label: const Text('Add Category'),
+                  onPressed: () => _handleAddCategory(context, summary.income),
+                ),
+              ),
+            ],
+          )
+        else
+          GroupedSurface(
+            dividerIndent: 54,
+            children: inBudgetExpenses.map((item) {
+              final cat = appState.categoryById[item.categoryId]!;
+              final isOver = item.isOverBudget;
+              final isNear = item.isNearLimit;
+
+              final rightPrimary = isOver
+                  ? '-${AppFormatters.formatAmount(item.overage, currencyCode: currencyCode)}'
+                  : AppFormatters.formatAmount(
+                      item.remaining.clamp(0.0, double.infinity),
+                      currencyCode: currencyCode,
+                    );
+
+              final rightSecondary = isOver
+                  ? 'over · ${item.percentUsed}%'
+                  : 'left · ${item.percentUsed}%';
+
+              return CompactListRow(
+                key: ValueKey('exp-${item.categoryId}'),
+                icon: Icons.shopping_bag_outlined,
+                iconColor: isOver ? fin.negative : fin.expense,
+                iconBackgroundColor: isOver
+                    ? fin.negativeContainer
+                    : fin.expenseContainer,
+                title: item.name,
+                subtitle:
+                    '${AppFormatters.formatAmount(item.spent, currencyCode: currencyCode)} / ${AppFormatters.formatAmount(item.limit, currencyCode: currencyCode)}',
+                trailingPrimary: rightPrimary,
+                trailingPrimaryColor: isOver
+                    ? fin.negative
+                    : theme.colorScheme.onSurface,
+                trailingSecondary: rightSecondary,
+                trailingSecondaryColor: isOver
+                    ? fin.negative
+                    : isNear
+                    ? fin.warning
+                    : null,
+                progress: item.progress,
+                isOverProgress: isOver,
+                isNearProgress: isNear,
+                onTap: () => showCategoryActionSheet(
+                  context,
+                  category: cat,
+                  spent: item.spent,
+                ),
+              );
+            }).toList(),
+          ),
+      ],
     );
+  }
 
-    final alerts = <OverviewAlert>[
-      if (zeroBasedSummary.isUnderAllocated)
-        OverviewAlert(
-          message:
-              '₹${zeroBasedSummary.unallocated.toStringAsFixed(2)} is still unallocated.',
-          severity: OverviewAlertSeverity.warning,
-        ),
-      if (zeroBasedSummary.isOverAllocated)
-        OverviewAlert(
-          message:
-              'Budget exceeds income by ₹${zeroBasedSummary.unallocated.abs().toStringAsFixed(2)}.',
-          severity: OverviewAlertSeverity.error,
-        ),
-      if (overageEntries.isNotEmpty)
-        OverviewAlert(
-          message:
-              '${overageEntries.length} category overage(s), total ₹${overageTotal.toStringAsFixed(2)}.',
-          severity: OverviewAlertSeverity.error,
-        ),
-      if (fundShortfalls.isNotEmpty)
-        OverviewAlert(
-          message:
-              '${fundShortfalls.length} savings goal shortfall(s), total ₹${totalFundShortfall.toStringAsFixed(2)}.',
-          severity: OverviewAlertSeverity.warning,
-        ),
-    ];
+  Widget _buildCommitmentsSection(
+    BuildContext context,
+    AppState appState,
+    PeriodSummary summary,
+    String currencyCode,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
 
-    return OverviewHeroCard(
-      title: 'Budget Overview',
-      income: totalInc,
-      planned: zeroBasedSummary.plannedTotal,
-      unallocated: zeroBasedSummary.unallocated,
-      spent: metrics.spent,
-      remaining: metrics.remaining,
-      progress: metrics.progress,
-      isOverBudget: metrics.isOverBudget,
-      isBalanced: zeroBasedSummary.isBalanced,
-      isUnderAllocated: zeroBasedSummary.isUnderAllocated,
-      alerts: alerts,
+    // Active liabilities only (fixes B4 — excludes archived paid-off debts).
+    final activeIds = appState.activeLiabilities
+        .map((l) => l.id)
+        .whereType<int>()
+        .toSet();
+    final activeDebts = summary.debts
+        .where((d) => !d.isArchived && activeIds.contains(d.liabilityId))
+        .toList();
+
+    final fundIds = appState.sinkingFunds
+        .map((f) => f.id)
+        .whereType<int>()
+        .toSet();
+    final activeSavings = summary.savings
+        .where((s) => fundIds.contains(s.fundId))
+        .toList();
+
+    final rows = <Widget>[];
+
+    for (final debt in activeDebts) {
+      final etaSuffix =
+          debt.estimatedMonthsToPayoff != null &&
+              debt.estimatedMonthsToPayoff! > 0
+          ? ' · ${AppFormatters.formatMonthsEta(debt.estimatedMonthsToPayoff!)}'
+          : '';
+      rows.add(
+        CompactListRow(
+          key: ValueKey('liab-${debt.liabilityId}'),
+          icon: Icons.credit_card_outlined,
+          iconColor: fin.debt,
+          iconBackgroundColor: fin.debtContainer,
+          title: debt.name,
+          titleBadge: debt.isSnowballFocus
+              ? StatusPill(
+                  label: 'Focus',
+                  color: fin.debt,
+                  backgroundColor: fin.debtContainer,
+                )
+              : null,
+          subtitle:
+              'Min ${AppFormatters.formatAmount(debt.plannedMin, currencyCode: currencyCode)}$etaSuffix',
+          trailingPrimary: AppFormatters.formatAmount(
+            debt.plannedMin,
+            currencyCode: currencyCode,
+          ),
+          trailingBadge: debt.minMet
+              ? StatusPill(
+                  label: 'Min met ✓',
+                  color: fin.positive,
+                  backgroundColor: fin.positiveContainer,
+                )
+              : (debt.remainingMin > 0.005
+                    ? StatusPill(
+                        label:
+                            '${AppFormatters.formatCompact(debt.remainingMin, currencyCode: currencyCode)} due',
+                        color: fin.warning,
+                        backgroundColor: fin.warningContainer,
+                      )
+                    : null),
+          trailingWidget: Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          onTap: () => TabSwitcher.of(context)?.switchTo(3),
+        ),
+      );
+    }
+
+    for (final fund in activeSavings) {
+      final etaSuffix = fund.estimatedMonthsToGoal != null
+          ? ' · ${AppFormatters.formatMonthsEta(fund.estimatedMonthsToGoal!)}'
+          : '';
+      rows.add(
+        CompactListRow(
+          key: ValueKey('fund-${fund.fundId}'),
+          icon: Icons.savings_outlined,
+          iconColor: fin.savings,
+          iconBackgroundColor: fin.savingsContainer,
+          title: fund.name,
+          subtitle:
+              'Plan ${AppFormatters.formatAmount(fund.effectiveMonthlyPlan, currencyCode: currencyCode)}$etaSuffix',
+          trailingPrimary: AppFormatters.formatAmount(
+            fund.effectiveMonthlyPlan,
+            currencyCode: currencyCode,
+          ),
+          trailingBadge: _savingsPaceBadge(context, fund, currencyCode),
+          trailingWidget: Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          onTap: () => TabSwitcher.of(context)?.switchTo(2),
+        ),
+      );
+    }
+
+    if (rows.isEmpty) {
+      rows.addAll([
+        CompactListRow(
+          icon: Icons.credit_card_outlined,
+          iconColor: fin.debt,
+          iconBackgroundColor: fin.debtContainer,
+          title: 'Liabilities',
+          subtitle: 'No active debts · Tap to manage',
+          trailingWidget: Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          onTap: () => TabSwitcher.of(context)?.switchTo(3),
+        ),
+        CompactListRow(
+          icon: Icons.savings_outlined,
+          iconColor: fin.savings,
+          iconBackgroundColor: fin.savingsContainer,
+          title: 'Savings Funds',
+          subtitle: 'No savings goals yet · Tap to add',
+          trailingWidget: Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+          onTap: () => TabSwitcher.of(context)?.switchTo(2),
+        ),
+      ]);
+    }
+
+    final totalCount = activeDebts.length + activeSavings.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        CompactSectionHeader(
+          title: totalCount > 0
+              ? 'COMMITMENTS · $totalCount'
+              : 'COMMITMENTS',
+          subtitle: totalCount > 0 ? 'Active liabilities & savings' : null,
+        ),
+        GroupedSurface(dividerIndent: 54, children: rows),
+      ],
+    );
+  }
+
+  Widget? _savingsPaceBadge(
+    BuildContext context,
+    SavingsFundSummary fund,
+    String currencyCode,
+  ) {
+    final theme = Theme.of(context);
+    final fin = context.financeColors;
+    switch (fund.paceStatus) {
+      case SavingsPaceStatus.reached:
+        return StatusPill(
+          label: 'Reached ✓',
+          color: fin.positive,
+          backgroundColor: fin.positiveContainer,
+        );
+      case SavingsPaceStatus.ahead:
+        return StatusPill(
+          label:
+              '+${AppFormatters.formatCompact(fund.aheadBy, currencyCode: currencyCode)}',
+          color: fin.positive,
+          backgroundColor: fin.positiveContainer,
+        );
+      case SavingsPaceStatus.onPace:
+        return StatusPill(
+          label: 'On pace ✓',
+          color: fin.positive,
+          backgroundColor: fin.positiveContainer,
+        );
+      case SavingsPaceStatus.behind:
+        return StatusPill(
+          label:
+              '${AppFormatters.formatCompact(fund.remainingPlanThisPeriod, currencyCode: currencyCode)} left',
+          color: theme.colorScheme.onSurfaceVariant,
+          backgroundColor: theme.colorScheme.surfaceContainerHighest,
+        );
+      case SavingsPaceStatus.noPlan:
+        return null;
+    }
+  }
+}
+
+class _KpiActionPill extends StatelessWidget {
+  final String label;
+  final Color foreground;
+  final Color background;
+  final VoidCallback onTap;
+
+  const _KpiActionPill({
+    required this.label,
+    required this.foreground,
+    required this.background,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 176, minHeight: 44),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(999),
+            child: Center(
+              widthFactor: 1.0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: background,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: tabularAmountStyle(
+                      Theme.of(context).textTheme.labelSmall?.copyWith(
+                        color: foreground,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    maxLines: 1,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
 
-class _BudgetSubGroupHeader extends StatelessWidget {
-  final IconData icon;
+class _BreakdownLine extends StatelessWidget {
   final String label;
-  final int count;
-  final Color color;
+  final String value;
+  final Color? valueColor;
+  final bool bold;
 
-  const _BudgetSubGroupHeader({
-    required this.icon,
+  const _BreakdownLine({
     required this.label,
-    required this.count,
-    required this.color,
+    required this.value,
+    this.valueColor,
+    this.bold = false,
   });
 
   @override
@@ -1760,26 +1095,33 @@ class _BudgetSubGroupHeader extends StatelessWidget {
     final theme = Theme.of(context);
     return Row(
       children: [
-        Icon(icon, size: 17, color: color),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: theme.textTheme.titleSmall?.copyWith(
-            fontWeight: FontWeight.w700,
+        Expanded(
+          child: Text(
+            label,
+            style: bold
+                ? theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: theme.colorScheme.onSurface,
+                  )
+                : compactMutedStyle(context),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
-        const SizedBox(width: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            '$count',
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w700,
+        const SizedBox(width: 8),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              value,
+              style: tabularAmountStyle(
+                theme.textTheme.bodySmall?.copyWith(
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w600,
+                  color: valueColor ?? theme.colorScheme.onSurface,
+                ),
+              ),
+              maxLines: 1,
             ),
           ),
         ),

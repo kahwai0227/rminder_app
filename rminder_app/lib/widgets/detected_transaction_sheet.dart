@@ -1,12 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../db/rminder_database.dart';
+
 import '../models/models.dart' as models;
 import '../providers/app_state.dart';
 import '../services/notification_capture_service.dart';
 import '../services/transaction_notification_parser.dart';
 import '../theme/app_theme.dart';
 import '../utils/currency_input_formatter.dart';
+import '../utils/formatters.dart';
+import '../utils/logger.dart';
 import '../utils/mutation_guard.dart';
 import 'compact_cards.dart';
 
@@ -17,27 +20,40 @@ Future<bool> showRecordDetectedTransactionSheet(
   DetectedTransaction detected,
 ) async {
   final appState = Provider.of<AppState>(context, listen: false);
-  if (appState.categories.isEmpty && !appState.isLoading) {
+  if (appState.categories.isEmpty) {
     await appState.loadAllData();
   }
   final suggestedCategoryId = await NotificationCaptureService.instance
       .getSuggestedCategoryId(detected);
   if (!context.mounted) return false;
 
-  final result = await showModalBottomSheet<bool>(
+  final outcome = await showModalBottomSheet<_DetectedSaveOutcome>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
     showDragHandle: true,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-    ),
-    builder: (ctx) => _DetectedTransactionSheet(
+    builder: (_) => _DetectedTransactionSheet(
       detected: detected,
       suggestedCategoryId: suggestedCategoryId,
     ),
   );
-  return result ?? false;
+
+  if (outcome == null) return false;
+  if (context.mounted) {
+    showUndoSnackBar(
+      context,
+      message: outcome.message,
+      onUndo: outcome.onUndo,
+    );
+  }
+  return true;
+}
+
+class _DetectedSaveOutcome {
+  final String message;
+  final VoidCallback? onUndo;
+
+  const _DetectedSaveOutcome({required this.message, this.onUndo});
 }
 
 class _DetectedTransactionSheet extends StatefulWidget {
@@ -58,8 +74,10 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
   late final TextEditingController _amountCtrl;
   late final TextEditingController _noteCtrl;
   late DateTime _selectedDate;
-  models.BudgetCategory? _selectedCategory;
+  int? _selectedCategoryId;
   bool _wasAutoSuggested = false;
+  bool _submitting = false;
+  String? _errorText;
 
   @override
   void initState() {
@@ -69,116 +87,161 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
     );
     _noteCtrl = TextEditingController(text: widget.detected.suggestedNote);
     _selectedDate = widget.detected.timestamp;
+    _amountCtrl.addListener(_onAmountChanged);
 
     final state = Provider.of<AppState>(context, listen: false);
     if (state.categories.isNotEmpty) {
-      if (widget.suggestedCategoryId != null) {
-        final match = state.categories.where(
-          (c) => c.id == widget.suggestedCategoryId,
-        );
-        if (match.isNotEmpty) {
-          _selectedCategory = match.first;
-          _wasAutoSuggested = true;
-        }
-      }
-      if (_selectedCategory == null) {
-        // Prefer an active expense category over debt/savings as the default pick
-        final debtIds = state.liabilities
-            .map((l) => l.budgetCategoryId)
-            .toSet();
-        final fundIds = state.sinkingFunds
-            .where((f) => f.budgetCategoryId != null)
-            .map((f) => f.budgetCategoryId!)
-            .toSet();
-        final regularExpenses = state.categories.where(
-          (c) =>
-              c.inBudget &&
-              c.id != null &&
-              !debtIds.contains(c.id!) &&
-              !fundIds.contains(c.id!),
-        );
-        _selectedCategory = regularExpenses.isNotEmpty
-            ? regularExpenses.first
-            : state.categories.first;
+      if (widget.suggestedCategoryId != null &&
+          state.categoryById.containsKey(widget.suggestedCategoryId)) {
+        _selectedCategoryId = widget.suggestedCategoryId;
+        _wasAutoSuggested = true;
+      } else {
+        _selectedCategoryId = _resolveFallbackExpenseCategoryId(state);
       }
     }
   }
 
+  void _onAmountChanged() {
+    if (mounted) {
+      setState(() {
+        if (_errorText != null) _errorText = null;
+      });
+    }
+  }
+
+  int? _resolveFallbackExpenseCategoryId(AppState state) {
+    bool isActiveExpense(int id) {
+      final cat = state.categoryById[id];
+      return cat != null &&
+          cat.inBudget &&
+          !state.debtCategoryIds.contains(id) &&
+          !state.fundCategoryIds.contains(id);
+    }
+
+    if (state.lastUsedExpenseCategoryId != null &&
+        isActiveExpense(state.lastUsedExpenseCategoryId!)) {
+      return state.lastUsedExpenseCategoryId;
+    }
+    for (final c in state.categories) {
+      final id = c.id;
+      if (id != null && isActiveExpense(id)) {
+        return id;
+      }
+    }
+    return state.categories.first.id;
+  }
+
   @override
   void dispose() {
+    _amountCtrl.removeListener(_onAmountChanged);
     _amountCtrl.dispose();
     _noteCtrl.dispose();
     super.dispose();
   }
 
-  String _formatDate(DateTime d) {
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${d.day} ${months[d.month - 1]} ${d.year}';
+  double get _parsedAmount =>
+      double.tryParse(_amountCtrl.text.trim().replaceAll(',', '')) ?? 0.0;
+
+  ({String text, Color color})? _buildRemainingPreview(
+    BuildContext context,
+    AppState state,
+    int? categoryId,
+  ) {
+    if (categoryId == null) return null;
+    final fin = context.financeColors;
+    final currencyCode = state.currencyCode;
+    final amt = _parsedAmount;
+    for (final exp in state.activePeriodSummary.expenses) {
+      if (exp.categoryId != categoryId || exp.limit <= 0.005) continue;
+      final remaining = exp.limit - (exp.spent + amt);
+      if (remaining >= -0.005) {
+        return (
+          text:
+              '${exp.name}: ${AppFormatters.formatAmount(remaining.abs(), currencyCode: currencyCode)} left after this',
+          color: remaining <= exp.limit * 0.15 ? fin.warning : fin.positive,
+        );
+      }
+      return (
+        text:
+            '${exp.name}: ${AppFormatters.formatAmount(remaining.abs(), currencyCode: currencyCode)} over plan after this',
+        color: fin.negative,
+      );
+    }
+    return null;
   }
 
   Future<void> _save(AppState appState) async {
-    final amount =
-        double.tryParse(_amountCtrl.text.trim().replaceAll(',', '')) ?? 0.0;
-    final catId = _selectedCategory?.id;
-    if (catId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select a category.')),
-      );
+    if (_submitting) return;
+    final amount = _parsedAmount;
+    final catId = _selectedCategoryId;
+    if (catId == null || !appState.categoryById.containsKey(catId)) {
+      setState(() => _errorText = 'Please select a category.');
       return;
     }
     if (amount <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Amount must be greater than 0.')),
-      );
+      setState(() => _errorText = 'Amount must be greater than 0.');
       return;
     }
+    if (_errorText != null) {
+      setState(() => _errorText = null);
+    }
 
-    await runGuardedMutation(
-      context: context,
-      failureMessage: 'Failed to save detected transaction.',
-      action: () async {
-        await RMinderDatabase.instance.insertTransaction(
-          models.Transaction(
-            categoryId: catId,
-            amount: amount,
-            date: _selectedDate,
-            note: _noteCtrl.text.trim().isEmpty ? null : _noteCtrl.text.trim(),
-          ),
-        );
-        await NotificationCaptureService.instance.rememberMerchantCategory(
-          widget.detected,
-          catId,
-        );
-        await NotificationCaptureService.instance.dismissPending(
-          widget.detected.id,
-        );
-      },
-      onSuccess: () async {
-        await appState.refresh();
-        if (!mounted) return;
-        Navigator.of(context).pop(true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Recorded ₹${amount.toStringAsFixed(2)} in ${_selectedCategory!.name}.',
+    final catName = appState.categoryById[catId]?.name ?? 'Category';
+    final currencyCode = appState.currencyCode;
+    int insertedId = -1;
+
+    setState(() => _submitting = true);
+    try {
+      await runGuardedMutation(
+        context: context,
+        failureMessage: 'Failed to save detected transaction.',
+        action: () async {
+          insertedId = await appState.addTransaction(
+            models.Transaction(
+              categoryId: catId,
+              amount: amount,
+              date: _selectedDate,
+              note: _noteCtrl.text.trim().isEmpty
+                  ? null
+                  : _noteCtrl.text.trim(),
             ),
-          ),
-        );
-      },
-    );
+          );
+          await NotificationCaptureService.instance.rememberMerchantCategory(
+            widget.detected,
+            catId,
+          );
+          await NotificationCaptureService.instance.dismissPending(
+            widget.detected.id,
+          );
+        },
+        onSuccess: () async {
+          HapticFeedback.lightImpact();
+          if (!mounted) return;
+          final amtStr = AppFormatters.formatAmount(
+            amount,
+            currencyCode: currencyCode,
+          );
+          Navigator.of(context).pop(
+            _DetectedSaveOutcome(
+              message: 'Recorded $amtStr in $catName',
+              onUndo: insertedId > 0
+                  ? () {
+                      () async {
+                        try {
+                          await appState.deleteTransactionById(insertedId);
+                        } catch (e, st) {
+                          logError(e, st);
+                        }
+                      }();
+                    }
+                  : null,
+            ),
+          );
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Future<void> _dismiss() async {
@@ -186,7 +249,7 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
       widget.detected.id,
     );
     if (mounted) {
-      Navigator.of(context).pop(false);
+      Navigator.of(context).pop(null);
     }
   }
 
@@ -195,24 +258,49 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
     final theme = Theme.of(context);
     final fin = context.financeColors;
     final appState = Provider.of<AppState>(context);
+    final currencyCode = appState.currencyCode;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
+    final validCategories = appState.categories
+        .where((c) => c.id != null)
+        .toList();
+    final validSelectedId =
+        (_selectedCategoryId != null &&
+            validCategories.any((c) => c.id == _selectedCategoryId))
+        ? _selectedCategoryId
+        : (validCategories.isNotEmpty ? validCategories.first.id : null);
+    if (validSelectedId != _selectedCategoryId) {
+      _selectedCategoryId = validSelectedId;
+    }
+
+    final recentIds = appState.recentExpenseCategoryIds
+        .where((id) => appState.categoryById.containsKey(id))
+        .take(5)
+        .toList();
+    final preview = _buildRemainingPreview(context, appState, validSelectedId);
+
+    final now = DateTime.now();
+    final yesterday = now.subtract(const Duration(days: 1));
+    final isToday = AppFormatters.sameDay(_selectedDate, now);
+    final isYesterday = AppFormatters.sameDay(_selectedDate, yesterday);
+    final isCustomDate = !isToday && !isYesterday;
+
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomInset),
+      padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + bottomInset),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               children: [
                 CategoryIconBadge(
                   icon: Icons.notifications_active_outlined,
                   color: theme.colorScheme.primary,
-                  size: 42,
-                  iconSize: 21,
+                  size: 36,
+                  iconSize: 18,
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -235,7 +323,7 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
                           ),
                           if (_wasAutoSuggested)
                             StatusPill(
-                              label: 'Category remembered',
+                              label: 'Remembered ✓',
                               color: fin.positive,
                               backgroundColor: fin.positiveContainer,
                               icon: Icons.auto_awesome_rounded,
@@ -248,58 +336,50 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
               ],
             ),
             if (widget.detected.rawText.isNotEmpty) ...[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 decoration: BoxDecoration(
                   color: theme.colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: theme.colorScheme.outlineVariant.withValues(
-                      alpha: 0.6,
+                      alpha: 0.65,
                     ),
                   ),
                 ),
                 child: Text(
                   widget.detected.rawText,
                   style: compactMutedStyle(context),
-                  maxLines: 3,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
-            const SizedBox(height: 16),
-            if (appState.categories.isEmpty)
+            const SizedBox(height: 12),
+            if (validCategories.isEmpty)
               const CompactStateBanner(
                 message:
                     'No categories found yet. Create a budget category in the Budget tab first.',
                 icon: Icons.category_outlined,
               )
             else ...[
-              DropdownButtonFormField<models.BudgetCategory>(
-                initialValue: _selectedCategory,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Category'),
-                items: appState.categories
-                    .map(
-                      (cat) => DropdownMenuItem(
-                        value: cat,
-                        child: Text(cat.name),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (cat) => setState(() {
-                  _selectedCategory = cat;
-                  _wasAutoSuggested = false;
-                }),
-              ),
-              const SizedBox(height: 12),
+              // Amount field (amount-first)
               TextField(
                 controller: _amountCtrl,
-                decoration: const InputDecoration(
+                style: tabularAmountStyle(
+                  theme.textTheme.headlineSmall?.copyWith(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                decoration: InputDecoration(
                   labelText: 'Amount',
-                  prefixText: '₹ ',
+                  prefixText: AppFormatters.inputPrefix(currencyCode),
                 ),
                 keyboardType: const TextInputType.numberWithOptions(
                   decimal: false,
@@ -307,7 +387,92 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
                 ),
                 inputFormatters: [CurrencyInputFormatter()],
               ),
-              const SizedBox(height: 12),
+              if (preview != null) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: preview.color,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        preview.text,
+                        style: tabularAmountStyle(
+                          theme.textTheme.bodySmall?.copyWith(
+                            color: preview.color,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+
+              // Quick-pick recent expense chips
+              if (recentIds.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 36,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: recentIds.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, index) {
+                      final id = recentIds[index];
+                      final cat = appState.categoryById[id]!;
+                      return ChoiceChip(
+                        label: Text(cat.name),
+                        selected: id == validSelectedId,
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) => setState(() {
+                          _selectedCategoryId = id;
+                          _wasAutoSuggested = false;
+                          _errorText = null;
+                        }),
+                      );
+                    },
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 10),
+              DropdownButtonFormField<int>(
+                key: ValueKey<int?>(validSelectedId),
+                initialValue: validSelectedId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Category'),
+                items: validCategories
+                    .map(
+                      (cat) => DropdownMenuItem<int>(
+                        value: cat.id!,
+                        child: Text(
+                          cat.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (id) {
+                  if (id == null) return;
+                  setState(() {
+                    _selectedCategoryId = id;
+                    _wasAutoSuggested = false;
+                    _errorText = null;
+                  });
+                },
+              ),
+              const SizedBox(height: 10),
               TextField(
                 controller: _noteCtrl,
                 decoration: const InputDecoration(
@@ -316,69 +481,94 @@ class _DetectedTransactionSheetState extends State<_DetectedTransactionSheet> {
                 maxLength: 30,
               ),
               const SizedBox(height: 4),
-              InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: () async {
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: _selectedDate,
-                    firstDate: DateTime(2000),
-                    lastDate: DateTime(2100),
-                  );
-                  if (picked != null) {
-                    setState(() => _selectedDate = picked);
-                  }
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Today'),
+                    selected: isToday,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) =>
+                        setState(() => _selectedDate = DateTime.now()),
                   ),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.4),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.calendar_today_rounded,
-                        size: 16,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Date: ${_formatDate(_selectedDate)}',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: theme.colorScheme.primary,
+                  ChoiceChip(
+                    label: const Text('Yesterday'),
+                    selected: isYesterday,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) {
+                      final y = DateTime.now().subtract(
+                        const Duration(days: 1),
+                      );
+                      setState(
+                        () => _selectedDate = DateTime(
+                          y.year,
+                          y.month,
+                          y.day,
+                          12,
+                          0,
                         ),
-                      ),
-                    ],
+                      );
+                    },
                   ),
+                  ChoiceChip(
+                    avatar: const Icon(Icons.calendar_today_rounded, size: 14),
+                    label: Text(
+                      isCustomDate
+                          ? AppFormatters.formatShortDate(_selectedDate)
+                          : 'Pick',
+                    ),
+                    selected: isCustomDate,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) async {
+                      final picked = await showDatePicker(
+                        context: context,
+                        initialDate: _selectedDate,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime(2100),
+                      );
+                      if (picked != null && mounted) {
+                        setState(() => _selectedDate = picked);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+            if (_errorText != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ],
-            const SizedBox(height: 20),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: _dismiss,
+                    onPressed: _submitting ? null : _dismiss,
                     child: const Text('Ignore'),
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   flex: 2,
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.check_rounded, size: 18),
-                    label: const Text('Save Transaction'),
-                    onPressed: appState.categories.isEmpty
-                        ? null
-                        : () => _save(appState),
+                  child: SizedBox(
+                    height: 44,
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.check_rounded, size: 18),
+                      label: const Text('Save Transaction'),
+                      onPressed: (validCategories.isEmpty || _submitting)
+                          ? null
+                          : () => _save(appState),
+                    ),
                   ),
                 ),
               ],

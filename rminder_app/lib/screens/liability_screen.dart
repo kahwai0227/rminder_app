@@ -1,36 +1,34 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../providers/app_state.dart';
-import '../db/rminder_database.dart';
-import '../models/models.dart' as models;
-import '../utils/logger.dart';
-import '../utils/ui_intents.dart';
-import '../utils/currency_input_formatter.dart';
-import '../utils/mutation_guard.dart';
-import '../theme/app_theme.dart';
-import '../widgets/compact_cards.dart';
+
 import '../main.dart' show buildGlobalAppBarActions;
-import '../main.dart' as app;
+import '../models/models.dart' as models;
+import '../providers/app_state.dart';
+import '../services/period_summary_service.dart';
+import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
+import '../utils/ui_intents.dart';
+import '../widgets/compact_cards.dart';
+import '../widgets/sheets/liability_sheets.dart';
 
 class LiabilitiesPage extends StatefulWidget {
   const LiabilitiesPage({super.key});
+
   @override
   State<LiabilitiesPage> createState() => _LiabilitiesPageState();
 }
 
 class _LiabilitiesPageState extends State<LiabilitiesPage> {
-  bool _dialogOpenGuard = false;
   final ScrollController _liabScroll = ScrollController();
+  bool _sheetOpenGuard = false;
+  bool _archiveExpanded = false;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Provider.of<AppState>(context, listen: false).loadAllData();
-    });
     UiIntents.editLiabilityId.addListener(_maybeOpenEditFromIntent);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (UiIntents.editLiabilityId.value != null) {
+      if (mounted && UiIntents.editLiabilityId.value != null) {
         _maybeOpenEditFromIntent();
       }
     });
@@ -45,408 +43,87 @@ class _LiabilitiesPageState extends State<LiabilitiesPage> {
 
   void _maybeOpenEditFromIntent() {
     final id = UiIntents.editLiabilityId.value;
-    if (id == null) return;
-    final idx = Provider.of<AppState>(
+    if (id == null || !mounted || _sheetOpenGuard) return;
+
+    final allLiabilities = Provider.of<AppState>(
       context,
       listen: false,
-    ).liabilities.indexWhere((l) => l.id == id);
-    if (idx == -1) {
-      return;
+    ).liabilities;
+    models.Liability? target;
+    for (final l in allLiabilities) {
+      if (l.id == id) {
+        target = l;
+        break;
+      }
     }
-    if (mounted && !_dialogOpenGuard) {
-      UiIntents.editLiabilityId.value = null;
-      _dialogOpenGuard = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
+    if (target == null) return;
+
+    UiIntents.editLiabilityId.value = null;
+    _sheetOpenGuard = true;
+    final liabilityToEdit = target;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
         if (!mounted) return;
-        _addOrEditLiability(
-          Provider.of<AppState>(context, listen: false).liabilities,
-          index: idx,
-        );
-        await Future.delayed(const Duration(milliseconds: 300));
-        if (mounted) _dialogOpenGuard = false;
-      });
-    }
-  }
-
-  Future<void> _loadLiabilities() async {
-    try {
-      await Provider.of<AppState>(context, listen: false).loadAllData();
-      _maybeOpenEditFromIntent();
-    } catch (e, st) {
-      logError(e, st);
-    }
-  }
-
-  void _addOrEditLiability(
-    List<models.Liability> liabilitiesList, {
-    int? index,
-  }) {
-    final nameController = TextEditingController(
-      text: index != null ? liabilitiesList[index].name : '',
-    );
-    final balanceController = TextEditingController(
-      text: index != null
-          ? liabilitiesList[index].balance.toStringAsFixed(2)
-          : '0.00',
-    );
-    final plannedController = TextEditingController(
-      text: index != null
-          ? liabilitiesList[index].planned.toStringAsFixed(2)
-          : '0.00',
-    );
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(index == null ? 'Add Liability' : 'Edit Liability'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            StatefulBuilder(
-              builder: (context, setState) {
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        labelText: 'Liability Name',
-                      ),
-                      maxLength: 20,
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: balanceController,
-                      decoration: const InputDecoration(
-                        labelText: 'Current Balance',
-                        prefixText: '₹ ',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: false,
-                        signed: false,
-                      ),
-                      inputFormatters: [CurrencyInputFormatter()],
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: plannedController,
-                      decoration: const InputDecoration(
-                        labelText: 'Minimum Payment',
-                        prefixText: '₹ ',
-                      ),
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: false,
-                        signed: false,
-                      ),
-                      inputFormatters: [CurrencyInputFormatter()],
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final name = nameController.text.trim();
-              final balance =
-                  double.tryParse(
-                    balanceController.text.trim().replaceAll(',', ''),
-                  ) ??
-                  0;
-              final planned =
-                  double.tryParse(
-                    plannedController.text.trim().replaceAll(',', ''),
-                  ) ??
-                  0;
-              if (name.isEmpty || balance < 0 || planned < 0) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Please enter valid values.')),
-                );
-                return;
-              }
-              await runGuardedMutation(
-                context: context,
-                failureMessage: index == null
-                    ? 'Failed to add liability.'
-                    : 'Failed to update liability.',
-                action: () async {
-                  if (index == null) {
-                    final catId = await RMinderDatabase.instance
-                        .ensureDebtCategory(name, planned: planned);
-                    await RMinderDatabase.instance.insertLiability(
-                      models.Liability(
-                        name: name,
-                        balance: balance,
-                        planned: planned,
-                        budgetCategoryId: catId,
-                      ),
-                    );
-                  } else {
-                    final liab = liabilitiesList[index];
-                    int catId = liab.budgetCategoryId;
-                    // Ensure category exists if missing (legacy)
-                    if (catId <= 0) {
-                      catId = await RMinderDatabase.instance.ensureDebtCategory(
-                        name,
-                        planned: planned,
-                      );
-                    }
-                    await RMinderDatabase.instance.updateLiability(
-                      models.Liability(
-                        id: liab.id,
-                        name: name,
-                        balance: balance,
-                        planned: planned,
-                        budgetCategoryId: catId,
-                      ),
-                    );
-                  }
-                  await _loadLiabilities();
-                  await app.syncWidgetCategories();
-                  UiIntents.categoriesChangedEvent.value++;
-                },
-                onSuccess: () async {
-                  if (context.mounted) Navigator.of(context).pop();
-                },
-              );
-            },
-            child: Text(index == null ? 'Add' : 'Save'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _removeLiability(
-    List<models.Liability> liabilitiesList,
-    int index,
-  ) async {
-    final liab = liabilitiesList[index];
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete Liability'),
-        content: Text(
-          'Deleting "${liab.name}" will also delete its linked budget category and all its transactions. This action cannot be undone. Continue?',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-              foregroundColor: Theme.of(context).colorScheme.onError,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    await runGuardedMutation(
-      context: context,
-      failureMessage: 'Failed to delete liability.',
-      action: () async {
-        await RMinderDatabase.instance.deleteLiabilityCascade(liab.id!);
-        await _loadLiabilities();
-        await app.syncWidgetCategories();
-        UiIntents.categoriesChangedEvent.value++;
-      },
-      onSuccess: () async {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Liability "${liab.name}" and related data deleted.'),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _openPaymentDialog(
-    models.Liability liab,
-    double paid,
-  ) async {
-    final hasMinimum = liab.planned > 0.005;
-    final remaining = (liab.planned - paid).clamp(0.0, double.infinity);
-    if (!hasMinimum || remaining > 0.005) {
-      final controller = TextEditingController(
-        text: remaining.toStringAsFixed(2),
-      );
-      await showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: Text('Pay ${liab.name}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (hasMinimum) ...[
-                Text(
-                  'Remaining minimum this period: ₹${remaining.toStringAsFixed(2)}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 12),
-              ],
-              TextField(
-                controller: controller,
-                decoration: const InputDecoration(
-                  labelText: 'Amount to pay',
-                  prefixText: '₹ ',
-                ),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: false,
-                  signed: false,
-                ),
-                inputFormatters: [CurrencyInputFormatter()],
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final amt =
-                    double.tryParse(
-                      controller.text.trim().replaceAll(',', ''),
-                    ) ??
-                    0;
-                if (amt <= 0) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Enter a valid amount.')),
-                  );
-                  return;
-                }
-                await runGuardedMutation(
-                  context: context,
-                  failureMessage: 'Failed to record payment.',
-                  action: () async {
-                    final txId = await RMinderDatabase.instance.payLiability(
-                      liab,
-                      amt,
-                    );
-                    final afterPaid = paid + amt;
-                    final extra = afterPaid > liab.planned
-                        ? (afterPaid - liab.planned)
-                        : 0.0;
-                    if (extra > 0) {
-                      await RMinderDatabase.instance.insertExtraPayment(
-                        liabilityId: liab.id!,
-                        amount: extra,
-                        date: DateTime.now(),
-                        transactionId: txId,
-                      );
-                    }
-                    await _loadLiabilities();
-                  },
-                  onSuccess: () async {
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                );
-              },
-              child: const Text('Confirm'),
-            ),
-          ],
-        ),
-      );
-    } else {
-      final controller = TextEditingController(text: '0.00');
-      await showDialog(
-        context: context,
-        builder: (_) => AlertDialog(
-          title: Text('Extra payment - ${liab.name}'),
-          content: TextField(
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'Extra amount',
-              prefixText: '₹ ',
-            ),
-            keyboardType: const TextInputType.numberWithOptions(
-              decimal: false,
-              signed: false,
-            ),
-            inputFormatters: [CurrencyInputFormatter()],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Cancel'),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                final extra =
-                    double.tryParse(
-                      controller.text.trim().replaceAll(',', ''),
-                    ) ??
-                    0;
-                if (extra <= 0) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Enter a valid amount.')),
-                  );
-                  return;
-                }
-                await runGuardedMutation(
-                  context: context,
-                  failureMessage: 'Failed to record extra payment.',
-                  action: () async {
-                    final txId = await RMinderDatabase.instance.payLiability(
-                      liab,
-                      extra,
-                    );
-                    await RMinderDatabase.instance.insertExtraPayment(
-                      liabilityId: liab.id!,
-                      amount: extra,
-                      date: DateTime.now(),
-                      transactionId: txId,
-                    );
-                    await _loadLiabilities();
-                  },
-                  onSuccess: () async {
-                    if (context.mounted) Navigator.pop(context);
-                  },
-                );
-              },
-              child: const Text('Confirm'),
-            ),
-          ],
-        ),
-      );
-    }
+        await showLiabilityFormSheet(context, existing: liabilityToEdit);
+      } finally {
+        if (mounted) _sheetOpenGuard = false;
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final appState = Provider.of<AppState>(context);
-    final liabilitiesList = appState.liabilities;
-    final paidThisMonth = appState.paidLiabilitiesThisMonth;
+    final slice = context
+        .select<
+          AppState,
+          ({
+            List<models.Liability> activeLiabilities,
+            List<models.Liability> archivedLiabilities,
+            PeriodSummary summary,
+            String currencyCode,
+          })
+        >(
+          (s) => (
+            activeLiabilities: s.activeLiabilities,
+            archivedLiabilities: s.archivedLiabilities,
+            summary: s.activePeriodSummary,
+            currencyCode: s.currencyCode,
+          ),
+        );
+
+    final activeLiabs = slice.activeLiabilities;
+    final archivedLiabs = slice.archivedLiabilities;
+    final summary = slice.summary;
+    final activeDebts = summary.debts;
+    final snowball = summary.snowball;
+    final currencyCode = slice.currencyCode;
     final theme = Theme.of(context);
     final fin = context.financeColors;
 
-    final totalDebt = liabilitiesList.fold<double>(
-      0.0,
-      (s, l) => s + l.balance,
-    );
-    final totalMin = liabilitiesList.fold<double>(0.0, (s, l) => s + l.planned);
-    final totalPaid = liabilitiesList.fold<double>(
-      0.0,
-      (s, l) => s + (paidThisMonth[l.id ?? -1] ?? 0.0),
-    );
-    final minProgress = totalMin <= 0
-        ? (totalPaid > 0 ? 1.0 : 0.0)
+    final liabById = <int, models.Liability>{
+      for (final l in activeLiabs)
+        if (l.id != null) l.id!: l,
+    };
+
+    final totalDebt = activeDebts.fold<double>(0.0, (s, d) => s + d.balance);
+    final totalMin = activeDebts.fold<double>(0.0, (s, d) => s + d.plannedMin);
+    final totalPaid = summary.totalDebtPaid;
+    final minProgress = totalMin <= 0.005
+        ? (totalPaid > 0.005 ? 1.0 : 0.0)
         : (totalPaid / totalMin).clamp(0.0, 1.0);
-    final minPct = (minProgress * 100).round();
+
+    final snowballValue = snowball.totalMonthsWithSnowball != null
+        ? AppFormatters.formatMonthsEta(snowball.totalMonthsWithSnowball!)
+        : '—';
+
+    final String? kpiSubtext;
+    if (snowball.monthsSaved > 0) {
+      kpiSubtext = 'Saves ${snowball.monthsSaved} mo · excl. interest';
+    } else if (snowball.totalMonthsWithSnowball != null) {
+      kpiSubtext = 'Excl. interest (principal-only)';
+    } else {
+      kpiSubtext = null;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -455,241 +132,333 @@ class _LiabilitiesPageState extends State<LiabilitiesPage> {
       ),
       body: Scrollbar(
         controller: _liabScroll,
-        thumbVisibility: true,
         child: ListView(
           controller: _liabScroll,
           padding: kCompactPagePadding,
           children: [
-            if (liabilitiesList.isNotEmpty) ...[
-              ModuleSummaryHeroCard(
-                label: 'Total Debt Balance',
-                primaryValue: '₹${totalDebt.toStringAsFixed(2)}',
-                secondaryLabel: 'Monthly Min',
-                secondaryValue: '₹${totalMin.toStringAsFixed(2)}',
+            if (activeDebts.isNotEmpty) ...[
+              CompactKpiStrip(
+                headlineLabel: 'Total Debt',
+                headlineValue: AppFormatters.formatAmount(
+                  totalDebt,
+                  currencyCode: currencyCode,
+                ),
+                headlineAction: summary.allDebtMinimumsMet
+                    ? StatusPill(
+                        label: 'All mins met ✓',
+                        color: fin.positive,
+                        backgroundColor: fin.positiveContainer,
+                      )
+                    : (snowball.monthsSaved > 0
+                          ? StatusPill(
+                              label: 'Saves ${snowball.monthsSaved} mo',
+                              color: fin.positive,
+                              backgroundColor: fin.positiveContainer,
+                            )
+                          : null),
+                headlineSubtext: kpiSubtext,
+                metrics: [
+                  CompactKpiMetric(
+                    label: 'Paid',
+                    value: AppFormatters.formatAmount(
+                      totalPaid,
+                      currencyCode: currencyCode,
+                      decimals: 0,
+                    ),
+                  ),
+                  CompactKpiMetric(
+                    label: 'Mins',
+                    value:
+                        '${summary.minimumsMetCount}/${summary.activeDebtCount}',
+                    valueColor: summary.allDebtMinimumsMet
+                        ? fin.positive
+                        : null,
+                  ),
+                  CompactKpiMetric(
+                    label: 'Snowball',
+                    value: snowballValue,
+                    valueColor: snowball.monthsSaved > 0 ? fin.positive : null,
+                  ),
+                ],
                 progress: minProgress,
-                progressCaptionLeft:
-                    'Paid ₹${totalPaid.toStringAsFixed(2)} of ₹${totalMin.toStringAsFixed(2)} min this period',
-                progressCaptionRight: '$minPct% met',
-                icon: Icons.credit_card_outlined,
-                accentStart: const Color(0xFF3730A3),
-                accentEnd: const Color(0xFF1E1B4B),
+                progressColor: summary.allDebtMinimumsMet
+                    ? fin.positive
+                    : fin.debt,
+                expandedContent: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _kpiDetailRow(
+                      context,
+                      label: 'Paid this period',
+                      value: AppFormatters.formatAmount(
+                        totalPaid,
+                        currencyCode: currencyCode,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    _kpiDetailRow(
+                      context,
+                      label: 'Monthly minimums',
+                      value: AppFormatters.formatAmount(
+                        totalMin,
+                        currencyCode: currencyCode,
+                      ),
+                    ),
+                    if (snowball.totalMonthsMinOnly != null) ...[
+                      const SizedBox(height: 4),
+                      _kpiDetailRow(
+                        context,
+                        label: 'Minimums-only payoff',
+                        value: AppFormatters.formatMonthsEta(
+                          snowball.totalMonthsMinOnly!,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
               const SizedBox(height: kCompactSectionGap),
             ],
             CompactSectionHeader(
               title: 'Liability Accounts',
               subtitle:
-                  '${liabilitiesList.length} account${liabilitiesList.length == 1 ? '' : 's'} tracked',
-              trailing: FilledButton.icon(
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text('Add Liability'),
-                onPressed: () => _addOrEditLiability(liabilitiesList),
+                  '${activeDebts.length} active ${activeDebts.length == 1 ? 'account' : 'accounts'}',
+              trailing: TextButton.icon(
+                icon: const Icon(Icons.add_rounded, size: 18),
+                label: const Text('Add'),
+                onPressed: () => showLiabilityFormSheet(context),
               ),
             ),
-            if (liabilitiesList.isEmpty)
+            if (activeDebts.isEmpty)
               CompactEmptyState(
-                icon: Icons.account_balance_outlined,
-                title: 'No liabilities added yet',
+                icon: Icons.celebration_outlined,
+                accentColor: fin.positive,
+                title: 'Debt-free! 🎉',
                 message:
-                    'Track loans, credit cards, and minimum payments to monitor your debt-free journey.',
+                    'No active liabilities. Add a loan or credit card anytime to track payoff.',
                 action: FilledButton.icon(
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Add your first liability'),
-                  onPressed: () => _addOrEditLiability(liabilitiesList),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Add liability'),
+                  onPressed: () => showLiabilityFormSheet(context),
                 ),
               )
             else
-              for (var index = 0; index < liabilitiesList.length; index++)
-                _buildLiabilityCard(
-                  context,
-                  theme,
-                  fin,
-                  liabilitiesList,
-                  paidThisMonth,
-                  index,
-                ),
+              GroupedSurface(
+                children: [
+                  for (final debt in activeDebts)
+                    _buildLiabilityRow(
+                      context,
+                      theme: theme,
+                      fin: fin,
+                      debt: debt,
+                      liability: liabById[debt.liabilityId],
+                      currencyCode: currencyCode,
+                    ),
+                ],
+              ),
+            if (archivedLiabs.isNotEmpty) ...[
+              const SizedBox(height: kCompactSectionGap),
+              _buildArchivedSection(
+                context,
+                theme: theme,
+                fin: fin,
+                archived: archivedLiabs,
+                currencyCode: currencyCode,
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  Widget _buildLiabilityCard(
-    BuildContext context,
-    ThemeData theme,
-    FinanceColors fin,
-    List<models.Liability> liabilitiesList,
-    Map<int, double> paidThisMonth,
-    int index,
-  ) {
-    final liab = liabilitiesList[index];
-    final paid = paidThisMonth[liab.id ?? -1] ?? 0.0;
-    final hasMinimum = liab.planned > 0.005;
-    final remainingMin = (liab.planned - paid).clamp(0.0, double.infinity);
-    final minMet = hasMinimum && remainingMin <= 0.005;
-    final minProgress = !hasMinimum
-        ? (paid > 0 ? 1.0 : 0.0)
-        : (paid / liab.planned).clamp(0.0, 1.0);
-    final extraPaid = hasMinimum
-        ? (paid - liab.planned).clamp(0.0, double.infinity)
-        : 0.0;
+  Widget _kpiDetailRow(
+    BuildContext context, {
+    required String label,
+    required String value,
+  }) {
+    final theme = Theme.of(context);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: compactMutedStyle(context),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          value,
+          style: tabularAmountStyle(
+            theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+      ],
+    );
+  }
 
-    return CompactItemCard(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CategoryIconBadge(
-                  icon: Icons.credit_card_outlined,
-                  color: fin.debt,
-                  backgroundColor: fin.debtContainer,
-                  size: 40,
-                  iconSize: 20,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        liab.name,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Min payment: ₹${liab.planned.toStringAsFixed(2)}/mo',
-                        style: tabularAmountStyle(compactMutedStyle(context)),
-                      ),
-                    ],
+  Widget _buildLiabilityRow(
+    BuildContext context, {
+    required ThemeData theme,
+    required FinanceColors fin,
+    required DebtItemSummary debt,
+    required models.Liability? liability,
+    required String currencyCode,
+  }) {
+    final hasMin = debt.plannedMin > 0.005;
+    final minMet = hasMin && debt.remainingMin <= 0.005;
+
+    final String subtitle;
+    if (hasMin) {
+      final minStr = AppFormatters.formatAmount(
+        debt.plannedMin,
+        currencyCode: currencyCode,
+        decimals: 0,
+      );
+      if (debt.estimatedMonthsToPayoff != null &&
+          debt.estimatedMonthsToPayoff! > 0) {
+        subtitle =
+            'Min $minStr · ${AppFormatters.formatMonthsEta(debt.estimatedMonthsToPayoff!)}';
+      } else if (debt.balance <= 0.005) {
+        subtitle = 'Min $minStr · Paid off';
+      } else {
+        subtitle = 'Min $minStr/mo';
+      }
+    } else if (debt.paidThisPeriod > 0.005) {
+      subtitle =
+          'Paid ${AppFormatters.formatAmount(debt.paidThisPeriod, currencyCode: currencyCode, decimals: 0)} this period';
+    } else {
+      subtitle = 'No monthly minimum set';
+    }
+
+    final Widget statusPill;
+    if (!hasMin) {
+      statusPill = debt.paidThisPeriod > 0.005
+          ? StatusPill(
+              label: 'Paid',
+              color: fin.positive,
+              backgroundColor: fin.positiveContainer,
+            )
+          : StatusPill(
+              label: 'No min',
+              color: theme.colorScheme.onSurfaceVariant,
+              backgroundColor: theme.colorScheme.surfaceContainerHigh,
+            );
+    } else if (minMet) {
+      statusPill = StatusPill(
+        label: 'Min met ✓',
+        color: fin.positive,
+        backgroundColor: fin.positiveContainer,
+      );
+    } else {
+      statusPill = StatusPill(
+        label:
+            '${AppFormatters.formatAmount(debt.remainingMin, currencyCode: currencyCode, decimals: 0)} due',
+        color: fin.warning,
+        backgroundColor: fin.warningContainer,
+      );
+    }
+
+    return CompactListRow(
+      icon: Icons.credit_card_outlined,
+      iconColor: minMet ? fin.positive : fin.debt,
+      iconBackgroundColor: minMet ? fin.positiveContainer : fin.debtContainer,
+      title: debt.name,
+      titleBadge: debt.isSnowballFocus
+          ? StatusPill(
+              label: 'Focus',
+              color: fin.debt,
+              backgroundColor: fin.debtContainer,
+              icon: Icons.bolt_rounded,
+            )
+          : null,
+      subtitle: subtitle,
+      trailingPrimary: AppFormatters.formatAmount(
+        debt.balance,
+        currencyCode: currencyCode,
+      ),
+      trailingBadge: statusPill,
+      progress: debt.minProgress,
+      progressColor: minMet ? fin.positive : fin.debt,
+      onTap: liability == null
+          ? null
+          : () => showLiabilityActionSheet(
+              context,
+              liability: liability,
+              summary: debt,
+            ),
+    );
+  }
+
+  Widget _buildArchivedSection(
+    BuildContext context, {
+    required ThemeData theme,
+    required FinanceColors fin,
+    required List<models.Liability> archived,
+    required String currencyCode,
+  }) {
+    return GroupedSurface(
+      dividerIndent: 12,
+      children: [
+        Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () => setState(() => _archiveExpanded = !_archiveExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 18,
+                    color: fin.positive,
                   ),
-                ),
-                StatusPill(
-                  label: !hasMinimum
-                      ? (paid > 0 ? 'Paid' : 'No min')
-                      : minMet
-                      ? 'Min Paid'
-                      : '₹${remainingMin.toStringAsFixed(0)} due',
-                  color: !hasMinimum
-                      ? (paid > 0
-                            ? fin.positive
-                            : theme.colorScheme.onSurfaceVariant)
-                      : minMet
-                      ? fin.positive
-                      : fin.warning,
-                  backgroundColor: !hasMinimum
-                      ? (paid > 0
-                            ? fin.positiveContainer
-                            : theme.colorScheme.surfaceContainerHigh)
-                      : minMet
-                      ? fin.positiveContainer
-                      : fin.warningContainer,
-                  icon: !hasMinimum
-                      ? (paid > 0 ? Icons.check_circle_outline : null)
-                      : minMet
-                      ? Icons.check_circle_outline
-                      : Icons.schedule_rounded,
-                ),
-                PopupMenuButton<String>(
-                  iconSize: 20,
-                  padding: EdgeInsets.zero,
-                  tooltip: 'More',
-                  onSelected: (value) {
-                    if (value == 'edit') {
-                      _addOrEditLiability(liabilitiesList, index: index);
-                    } else if (value == 'delete') {
-                      _removeLiability(liabilitiesList, index);
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'edit',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.edit_outlined),
-                        title: Text('Edit liability'),
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'delete',
-                      child: ListTile(
-                        dense: true,
-                        leading: Icon(Icons.delete_outline),
-                        title: Text('Delete liability'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                Text(
-                  '₹${liab.balance.toStringAsFixed(2)}',
-                  style: tabularAmountStyle(
-                    theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'balance left',
-                  style: compactMutedStyle(context),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            AppProgressBar(
-              value: minProgress,
-              height: 8,
-              color: minMet ? fin.positive : fin.debt,
-            ),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Paid this period: ₹${paid.toStringAsFixed(2)}',
-                  style: tabularAmountStyle(compactMutedStyle(context)),
-                ),
-                if (extraPaid > 0.005)
-                  Text(
-                    '+₹${extraPaid.toStringAsFixed(2)} extra',
-                    style: tabularAmountStyle(
-                      theme.textTheme.bodySmall?.copyWith(
-                        color: fin.positive,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Paid-off archive (${archived.length})',
+                      style: theme.textTheme.titleSmall?.copyWith(
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.tonalIcon(
-                icon: Icon(
-                  minMet ? Icons.bolt_rounded : Icons.payment_rounded,
-                  size: 18,
-                ),
-                label: Text(minMet ? 'Make Extra Payment' : 'Make Payment'),
-                onPressed: () => _openPaymentDialog(liab, paid),
+                  AnimatedRotation(
+                    turns: _archiveExpanded ? 0.5 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
-      ),
+        if (_archiveExpanded)
+          for (final liab in archived)
+            CompactListRow(
+              icon: Icons.check_circle_outline,
+              iconColor: fin.positive,
+              iconBackgroundColor: fin.positiveContainer,
+              title: liab.name,
+              subtitle: 'Archived · Balance cleared',
+              trailingPrimary: AppFormatters.formatAmount(
+                liab.balance,
+                currencyCode: currencyCode,
+              ),
+              trailingBadge: StatusPill(
+                label: 'Paid off ✓',
+                color: fin.positive,
+                backgroundColor: fin.positiveContainer,
+              ),
+              onTap: () => confirmAndDeleteLiability(context, liab),
+            ),
+      ],
     );
   }
 }

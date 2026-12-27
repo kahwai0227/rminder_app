@@ -8,13 +8,30 @@ import '../models/models.dart' as models;
 class RMinderDatabase {
   static final RMinderDatabase instance = RMinderDatabase._init();
   static Database? _database;
+  static Future<Database>? _openingFuture;
 
   RMinderDatabase._init();
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDB('rminder.db');
-    return _database!;
+    _openingFuture ??= _initDB('rminder.db')
+        .then((db) {
+          _database = db;
+          return db;
+        })
+        .whenComplete(() {
+          _openingFuture = null;
+        });
+    return _openingFuture!;
+  }
+
+  Future<void> _ensurePerformanceIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(categoryId)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date)',
+    );
   }
 
   Future<Database> _initDB(String fileName) async {
@@ -23,6 +40,9 @@ class RMinderDatabase {
     return await openDatabase(
       fullPath,
       version: 14,
+      onOpen: (db) async {
+        await _ensurePerformanceIndexes(db);
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE categories (
@@ -178,6 +198,7 @@ class RMinderDatabase {
         await db.execute(
           'CREATE INDEX IF NOT EXISTS idx_category_carryovers_period ON category_carryovers(period_start)',
         );
+        await _ensurePerformanceIndexes(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -537,6 +558,11 @@ class RMinderDatabase {
         where: 'id = ?',
         whereArgs: [id],
       );
+      await txnDb.delete(
+        'extra_payments',
+        where: 'transactionId = ?',
+        whereArgs: [id],
+      );
       if (categoryId != null && amount != null) {
         // Deleting a transaction should add back to liability balance if it was a payment
         await _adjustLiabilityBalanceForCategory(txnDb, categoryId, amount);
@@ -803,11 +829,17 @@ class RMinderDatabase {
   }
 
   Future close() async {
+    if (_openingFuture != null) {
+      try {
+        await _openingFuture;
+      } catch (_) {}
+    }
     final db = _database;
     if (db != null) {
       await db.close();
       _database = null;
     }
+    _openingFuture = null;
   }
 
   // CRUD for Liability
@@ -1236,6 +1268,7 @@ class RMinderDatabase {
     required double totalLeftover,
     int? transferCategoryId,
     String? transferNote,
+    double? carryIncome,
     required List<models.BudgetCategory> categories,
     required List<models.IncomeSource> incomeSources,
     required List<models.Liability> liabilities,
@@ -1252,9 +1285,96 @@ class RMinderDatabase {
     ).toIso8601String();
 
     await db.transaction((txn) async {
-      // Snapshot budgets.
+      if ((action == 'payDebt' || action == 'contributeFund') &&
+          transferCategoryId == null) {
+        throw ArgumentError('transferCategoryId is required for $action');
+      }
+
+      // Execute period-close transfer before snapshotting/auto-archiving so
+      // closed-period snapshots and paid-off archiving stay consistent.
+      final effectiveSpentByCategory = Map<int, double>.from(spentByCategory);
+      final effectivePaidByLiabilityId = Map<int, double>.from(
+        paidByLiabilityId,
+      );
+      final effectiveContributedByFundId = Map<int, double>.from(
+        contributedByFundId,
+      );
+
+      if ((action == 'payDebt' || action == 'contributeFund') &&
+          totalLeftover > 0.005) {
+        // Timestamp strictly before closeAt/nextStart so this closing-period
+        // transfer belongs to the closed period and never counts in the new one.
+        final transferDate = closeAt.subtract(const Duration(milliseconds: 1));
+        await txn.insert('transactions', {
+          'categoryId': transferCategoryId,
+          'amount': totalLeftover,
+          'date': transferDate.toIso8601String(),
+          'note': transferNote,
+        });
+        await _adjustLiabilityBalanceForCategory(
+          txn,
+          transferCategoryId!,
+          -totalLeftover,
+        );
+        await _adjustSinkingFundBalanceForCategory(
+          txn,
+          transferCategoryId,
+          totalLeftover,
+        );
+        await _updateCategorySpent(transferCategoryId, txn);
+
+        effectiveSpentByCategory.update(
+          transferCategoryId,
+          (v) => v + totalLeftover,
+          ifAbsent: () => totalLeftover,
+        );
+        if (action == 'payDebt') {
+          for (final l in liabilities.where(
+            (x) => !x.isArchived && x.budgetCategoryId == transferCategoryId,
+          )) {
+            if (l.id != null) {
+              effectivePaidByLiabilityId.update(
+                l.id!,
+                (v) => v + totalLeftover,
+                ifAbsent: () => totalLeftover,
+              );
+            }
+          }
+        } else if (action == 'contributeFund') {
+          for (final f in sinkingFunds.where(
+            (x) => x.budgetCategoryId == transferCategoryId,
+          )) {
+            if (f.id != null) {
+              effectiveContributedByFundId.update(
+                f.id!,
+                (v) => v + totalLeftover,
+                ifAbsent: () => totalLeftover,
+              );
+            }
+          }
+        }
+      }
+
+      final activeLiabs = liabilities.where((l) => !l.isArchived).toList();
+      final activeDebtCatIds = activeLiabs
+          .map((l) => l.budgetCategoryId)
+          .toSet();
+      final archivedDebtCatIds = liabilities
+          .where((l) => l.isArchived)
+          .map((l) => l.budgetCategoryId)
+          .toSet();
+      final fundCatIds = sinkingFunds
+          .where((f) => f.budgetCategoryId != null)
+          .map((f) => f.budgetCategoryId!)
+          .toSet();
+
+      // Snapshot active/in-budget categories (excludes removed & archived-debt cats).
       for (final c in categories) {
         if (c.id == null) continue;
+        if (archivedDebtCatIds.contains(c.id!)) continue;
+        final isActiveDebtOrFund =
+            activeDebtCatIds.contains(c.id!) || fundCatIds.contains(c.id!);
+        if (!c.inBudget && !isActiveDebtOrFund) continue;
         await txn.insert('budget_snapshots', {
           'period_start': periodStartIso,
           'category_id': c.id,
@@ -1263,7 +1383,7 @@ class RMinderDatabase {
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
 
-      // Snapshot incomes.
+      // Snapshot incomes (including any active carry-forward income for this period).
       await txn.delete(
         'income_snapshots',
         where: 'period_start = ?',
@@ -1276,20 +1396,49 @@ class RMinderDatabase {
           'amount': source.amount,
         });
       }
+      double effectiveCarryIncome = carryIncome ?? 0.0;
+      if (carryIncome == null) {
+        final cy = periodStart.year.toString().padLeft(4, '0');
+        final cm = periodStart.month.toString().padLeft(2, '0');
+        final cd = periodStart.day.toString().padLeft(2, '0');
+        final carryRows = await txn.query(
+          'settings',
+          where: 'key = ?',
+          whereArgs: ['carry_income:$cy-$cm-$cd'],
+          limit: 1,
+        );
+        if (carryRows.isNotEmpty) {
+          effectiveCarryIncome =
+              double.tryParse((carryRows.first['value'] as String?) ?? '') ??
+              0.0;
+        }
+      }
+      if (effectiveCarryIncome > 0.005) {
+        await txn.insert('income_snapshots', {
+          'period_start': periodStartIso,
+          'source_name': 'Carry-forward',
+          'amount': effectiveCarryIncome,
+        });
+      }
 
-      // Snapshot spending by category.
+      // Snapshot spending by category (skips archived debts & inactive zero-spend cats).
       for (final c in categories) {
         if (c.id == null) continue;
+        if (archivedDebtCatIds.contains(c.id!)) continue;
+        final spent = effectiveSpentByCategory[c.id!] ?? 0.0;
+        final isActiveDebtOrFund =
+            activeDebtCatIds.contains(c.id!) || fundCatIds.contains(c.id!);
+        if (!c.inBudget && !isActiveDebtOrFund && spent <= 0.005) continue;
         await txn.insert('spending_snapshots', {
           'period_start': periodStartIso,
           'category_id': c.id,
           'category_name': c.name,
-          'spent': spentByCategory[c.id!] ?? 0.0,
+          'spent': spent,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
 
-      // Snapshot liabilities.
-      for (final liab in liabilities) {
+      // Snapshot active (non-archived) liabilities only.
+      for (final liab in activeLiabs) {
         if (liab.id == null) continue;
         await txn.insert('liability_snapshots', {
           'period_start': periodStartIso,
@@ -1297,7 +1446,7 @@ class RMinderDatabase {
           'liability_name': liab.name,
           'category_id': liab.budgetCategoryId,
           'planned': liab.planned,
-          'paid': paidByLiabilityId[liab.id!] ?? 0.0,
+          'paid': effectivePaidByLiabilityId[liab.id!] ?? 0.0,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
 
@@ -1310,21 +1459,16 @@ class RMinderDatabase {
           'fund_name': fund.name,
           'category_id': fund.budgetCategoryId,
           'monthly_contribution': fund.monthlyContribution,
-          'contributed': contributedByFundId[fund.id!] ?? 0.0,
+          'contributed': effectiveContributedByFundId[fund.id!] ?? 0.0,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
 
-      // Auto-archive fully paid liabilities.
-      for (final liab in liabilities.where(
-        (l) => !l.isArchived && l.balance <= 0 && l.id != null,
-      )) {
-        await txn.update(
-          'liabilities',
-          {'is_archived': 1},
-          where: 'id = ?',
-          whereArgs: [liab.id],
-        );
-      }
+      // Auto-archive fully paid liabilities (including any paid off by the close sweep).
+      await txn.update(
+        'liabilities',
+        {'is_archived': 1},
+        where: 'is_archived = 0 AND balance <= 0.005',
+      );
 
       if (action == 'carryIncome') {
         final y = nextStart.year.toString().padLeft(4, '0');
@@ -1338,15 +1482,11 @@ class RMinderDatabase {
       }
 
       if (action == 'carryByCategory') {
-        final debtCategoryIds = liabilities
-            .where((l) => !l.isArchived)
-            .map((l) => l.budgetCategoryId)
-            .toSet();
-        final fundCategoryIds = sinkingFunds
-            .where((f) => f.budgetCategoryId != null)
-            .map((f) => f.budgetCategoryId!)
-            .toSet();
-        final excludedCategoryIds = {...debtCategoryIds, ...fundCategoryIds};
+        final excludedCategoryIds = {
+          ...activeDebtCatIds,
+          ...archivedDebtCatIds,
+          ...fundCatIds,
+        };
         final nextPeriodIso = DateTime(
           nextStart.year,
           nextStart.month,
@@ -1360,7 +1500,7 @@ class RMinderDatabase {
         for (final c in categories.where((x) => x.id != null && x.inBudget)) {
           final categoryId = c.id!;
           if (excludedCategoryIds.contains(categoryId)) continue;
-          final spent = spentByCategory[categoryId] ?? 0.0;
+          final spent = effectiveSpentByCategory[categoryId] ?? 0.0;
           final amount = (c.budgetLimit - spent).clamp(0.0, double.infinity);
           if (amount <= 0.01) continue;
           await txn.insert('category_carryovers', {
@@ -1372,32 +1512,6 @@ class RMinderDatabase {
             'is_applied': 0,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
-      }
-
-      if (action == 'payDebt' || action == 'contributeFund') {
-        if (transferCategoryId == null) {
-          throw ArgumentError('transferCategoryId is required for $action');
-        }
-        // Timestamp strictly before closeAt/nextStart so this closing-period
-        // transfer belongs to the closed period and never counts in the new one.
-        final transferDate = closeAt.subtract(const Duration(milliseconds: 1));
-        await txn.insert('transactions', {
-          'categoryId': transferCategoryId,
-          'amount': totalLeftover,
-          'date': transferDate.toIso8601String(),
-          'note': transferNote,
-        });
-        await _adjustLiabilityBalanceForCategory(
-          txn,
-          transferCategoryId,
-          -totalLeftover,
-        );
-        await _adjustSinkingFundBalanceForCategory(
-          txn,
-          transferCategoryId,
-          totalLeftover,
-        );
-        await _updateCategorySpent(transferCategoryId, txn);
       }
 
       await txn.insert('closed_months', {
@@ -1617,8 +1731,11 @@ class RMinderDatabase {
               if (inferred.isBefore(minActive)) {
                 // Clamp inferred forward to the minimum allowed active start
                 // so we never regress to earlier reset-day (e.g., 10 Oct) after a newer close exists.
-                await setActivePeriodStart(minActive);
-                return minActive;
+                if (d.isBefore(minActive)) {
+                  await setActivePeriodStart(minActive);
+                  return minActive;
+                }
+                return d;
               }
             }
           } catch (_) {}
@@ -1704,6 +1821,15 @@ class RMinderDatabase {
   Future<int> deleteSetting(String key) async {
     final db = await instance.database;
     return await db.delete('settings', where: 'key = ?', whereArgs: [key]);
+  }
+
+  Future<Map<String, String>> getAllSettings() async {
+    final db = await instance.database;
+    final rows = await db.query('settings');
+    return {
+      for (final row in rows)
+        (row['key'] as String): (row['value'] as String),
+    };
   }
 
   static const String _resetDayKey = 'reset_day';
@@ -2239,5 +2365,80 @@ class RMinderDatabase {
       whereArgs: [ps],
     );
     return rows.map((m) => models.FundSnapshot.fromMap(m)).toList();
+  }
+
+  // ---------------- Bulk Snapshot Loaders ----------------
+  DateTime _parseDateOnlyIso(String iso) {
+    final dt = DateTime.parse(iso);
+    return DateTime(dt.year, dt.month, dt.day);
+  }
+
+  Future<Map<DateTime, Map<int, models.BudgetSnapshot>>>
+  getAllBudgetSnapshotsGrouped() async {
+    final db = await instance.database;
+    final rows = await db.query('budget_snapshots');
+    final result = <DateTime, Map<int, models.BudgetSnapshot>>{};
+    for (final row in rows) {
+      final snap = models.BudgetSnapshot.fromMap(row);
+      final map = result.putIfAbsent(snap.periodStart, () => {});
+      map[snap.categoryId] = snap;
+    }
+    return result;
+  }
+
+  Future<Map<DateTime, double>> getAllIncomeSnapshotSumsGrouped() async {
+    final db = await instance.database;
+    final rows = await db.rawQuery(
+      'SELECT period_start, SUM(amount) as total FROM income_snapshots GROUP BY period_start',
+    );
+    final result = <DateTime, double>{};
+    for (final row in rows) {
+      final rawStart = row['period_start'] as String?;
+      if (rawStart == null) continue;
+      final ps = _parseDateOnlyIso(rawStart);
+      result[ps] = ((row['total'] ?? 0) as num).toDouble();
+    }
+    return result;
+  }
+
+  Future<Map<DateTime, Map<int, double>>>
+  getAllSpendingSnapshotsGrouped() async {
+    final db = await instance.database;
+    final rows = await db.query('spending_snapshots');
+    final result = <DateTime, Map<int, double>>{};
+    for (final row in rows) {
+      final rawStart = row['period_start'] as String?;
+      if (rawStart == null) continue;
+      final ps = _parseDateOnlyIso(rawStart);
+      final catId = row['category_id'] as int;
+      final spent = ((row['spent'] ?? 0) as num).toDouble();
+      final map = result.putIfAbsent(ps, () => {});
+      map[catId] = spent;
+    }
+    return result;
+  }
+
+  Future<Map<DateTime, List<models.LiabilitySnapshot>>>
+  getAllLiabilitySnapshotsGrouped() async {
+    final db = await instance.database;
+    final rows = await db.query('liability_snapshots');
+    final result = <DateTime, List<models.LiabilitySnapshot>>{};
+    for (final row in rows) {
+      final snap = models.LiabilitySnapshot.fromMap(row);
+      result.putIfAbsent(snap.periodStart, () => []).add(snap);
+    }
+    return result;
+  }
+
+  Future<Map<DateTime, List<models.FundSnapshot>>>
+  getAllFundSnapshotsGrouped() async {
+    final db = await instance.database;
+    final rows = await db.query('fund_snapshots');
+    final result = <DateTime, List<models.FundSnapshot>>{};
+    for (final row in rows) {
+      final snap = models.FundSnapshot.fromMap(row);
+      result.putIfAbsent(snap.periodStart, () => []).add(snap);
+    }
+    return result;
   }
 }

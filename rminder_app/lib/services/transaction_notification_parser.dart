@@ -33,8 +33,12 @@ class DetectedTransaction {
 
   /// Normalized merchant key used for remembering the user's last-picked category.
   String get merchantKey {
-    final base = merchant.trim().isNotEmpty ? merchant : sourceName;
-    return base
+    final merchantNorm = merchant
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .trim();
+    if (merchantNorm.isNotEmpty) return merchantNorm;
+    return sourceName
         .toLowerCase()
         .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
         .trim();
@@ -246,7 +250,7 @@ class TransactionNotificationParser {
   };
 
   static final RegExp _telcoPrefixPattern = RegExp(
-    r'^\s*RM\s*0(?:\.00)?\b[:\-\s]*',
+    r'^\s*RM\s*0(?:\.00)?(?![0-9.])[:\-\s]*',
     caseSensitive: false,
   );
 
@@ -259,7 +263,8 @@ class TransactionNotificationParser {
     r'\b(otp|tac|pac|verification\s+code|one[\-\s]time\s+password|secure2u\s+approval\s+request|'
     r'cashback\s+voucher|promo\s+code|up\s+to\s+rm|win\s+up\s+to|enjoy\s+up\s+to|get\s+up\s+to|'
     r'discount\s+of|off\s+your|claim\s+your|failed|declined|unsuccessful|rejected|expired|'
-    r'received|credited|you\s+got|incoming|refund(?:ed)?|reload\s+successful|top[\-\s]?up\s+successful|'
+    r'you(?:\s+have)?\s+received|received\s+(?:rm|myr|from|a\s+transfer|a\s+payment)|'
+    r'credited|you\s+got|incoming|refund(?:ed)?|reload\s+successful|top[\-\s]?up\s+successful|'
     r'cash[\-\s]?in|money\s+received)\b',
     caseSensitive: false,
   );

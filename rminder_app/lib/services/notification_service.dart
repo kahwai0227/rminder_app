@@ -124,4 +124,12 @@ class NotificationService {
       throw NotificationServiceException('Unable to schedule daily reminder.', cause: e);
     }
   }
+
+  Future<void> cancel(int id) async {
+    try {
+      await _plugin.cancel(id);
+    } catch (e) {
+      debugPrint('[NotificationService] cancel($id) error: $e');
+    }
+  }
 }
